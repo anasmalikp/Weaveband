@@ -1,0 +1,1 @@
+No ReactNativeJS or AndroidRuntime error output was recorded during the emulator test.

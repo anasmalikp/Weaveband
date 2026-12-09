@@ -1,0 +1,657 @@
+/* eslint @react-native/no-deep-imports: "off" */
+import React from 'react';
+import {
+  DeviceEventEmitter,
+  NativeModules,
+  PermissionsAndroid,
+  Text,
+  TextInput,
+  StatusBar,
+  RefreshControl,
+  ScrollView,
+} from 'react-native';
+import Renderer, { act } from 'react-test-renderer';
+import { darkColors, lightColors } from '../theme';
+
+jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({
+  __esModule: true,
+  default: jest.fn(() => 'light'),
+}));
+const mockColorScheme =
+  require('react-native/Libraries/Utilities/useColorScheme').default;
+
+jest.mock('react-native-safe-area-context', () => {
+  const { View } = require('react-native');
+  return { SafeAreaProvider: View, SafeAreaView: View };
+});
+NativeModules.Band = {
+  addListener: jest.fn(),
+  removeListeners: jest.fn(),
+  getRememberedBand: jest.fn(async () => null),
+  reconnectRememberedBand: jest.fn(async () => {}),
+  closeConnection: jest.fn(async () => {}),
+  scan: jest.fn(async () => {}),
+  connect: jest.fn(async () => {}),
+  disconnect: jest.fn(async () => {}),
+  readBattery: jest.fn(async () => ({
+    isPercent: true,
+    value: 80,
+    powerMode: 1,
+    low: false,
+  })),
+  readActivity: jest.fn(async () => ({
+    steps: 1234,
+    distance: 0.9,
+    calories: 42,
+  })),
+  readSleep: jest.fn(async () => ({ records: [], days: 3, truncated: false })),
+  startHeart: jest.fn(async () => {}),
+  stopHeart: jest.fn(async () => {}),
+  getFeatures: jest.fn(async () => ({ oxygen: true })),
+  deviceCommand: jest.fn(async () => undefined),
+  cancelDeviceMeasurement: jest.fn(async () => {}),
+};
+const App = require('../App').default;
+let screen: Renderer.ReactTestRenderer;
+async function emit(event: object) {
+  await act(async () => {
+    DeviceEventEmitter.emit('BandEvent', event);
+  });
+}
+function text() {
+  return screen.root
+    .findAllByType(Text)
+    .map(node => node.props.children)
+    .flat()
+    .join(' ');
+}
+async function pull() {
+  await act(async () => {
+    await screen.root.findByType(RefreshControl).props.onRefresh();
+  });
+}
+async function press(label: string) {
+  const button = screen.root
+    .findAll(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.onPress === 'function',
+    )
+    .find(
+      node =>
+        node.props.accessibilityLabel === label ||
+        node.findAllByType(Text).some(t => t.props.children === label),
+    );
+  if (!button) {
+    throw new Error(`Missing button: ${label}`);
+  }
+  await act(async () => {
+    await button.props.onPress();
+  });
+}
+beforeEach(async () => {
+  jest.clearAllMocks();
+  NativeModules.Band.getRememberedBand.mockReset().mockResolvedValue(null);
+  NativeModules.Band.reconnectRememberedBand
+    .mockReset()
+    .mockResolvedValue(undefined);
+  mockColorScheme.mockReturnValue('light');
+  jest
+    .spyOn(PermissionsAndroid, 'requestMultiple')
+    .mockImplementation(
+      async permissions =>
+        Object.fromEntries(permissions.map(p => [p, 'granted'])) as Awaited<
+          ReturnType<typeof PermissionsAndroid.requestMultiple>
+        >,
+    );
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+});
+test('follows system theme changes and updates the status bar', async () => {
+  const background = () =>
+    screen.root.findAll(node => node.props.testID === 'dashboard')[0].props
+      .style.backgroundColor;
+  expect(background()).toBe(lightColors.background);
+  expect(screen.root.findByType(StatusBar).props.barStyle).toBe('dark-content');
+  mockColorScheme.mockReturnValue('dark');
+  await act(async () => {
+    screen.update(<App />);
+  });
+  expect(background()).toBe(darkColors.background);
+  expect(screen.root.findByType(StatusBar).props.barStyle).toBe(
+    'light-content',
+  );
+  mockColorScheme.mockReturnValue('light');
+  await act(async () => {
+    screen.update(<App />);
+  });
+  expect(background()).toBe(lightColors.background);
+});
+
+test('relaunch restores the saved profile and reconnects without replaying settings', async () => {
+  await act(async () => screen.unmount());
+  let online = false;
+  const settings = {
+    profile: {
+      height: 175,
+      weight: 72,
+      age: 30,
+      male: true,
+      steps: 9000,
+      sleep: 450,
+    },
+  };
+  NativeModules.Band.getRememberedBand.mockImplementation(async () => ({
+    address: 'AA:BB:CC:DD:EE:FF',
+    autoReconnect: true,
+    connected: online,
+    settings,
+  }));
+  NativeModules.Band.reconnectRememberedBand.mockImplementation(async () => {
+    online = true;
+    DeviceEventEmitter.emit('BandEvent', { type: 'state', state: 'connected' });
+  });
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+  expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+  expect(NativeModules.Band.scan).not.toHaveBeenCalled();
+  expect(
+    NativeModules.Band.deviceCommand.mock.calls.some((call: unknown[]) =>
+      /^profile|^set/.test(String(call[0])),
+    ),
+  ).toBe(false);
+  await press('Open settings');
+  expect(text()).toContain('175 cm');
+  expect(text()).toContain('72 kg');
+  expect(text()).toContain('07:30');
+  expect(
+    screen.root
+      .findAllByType(TextInput)
+      .find(input => input.props.accessibilityLabel === 'Daily step goal')
+      ?.props.value,
+  ).toBe('9000');
+});
+
+test('explicitly disconnected bands retain settings without reconnecting on launch', async () => {
+  await act(async () => screen.unmount());
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    autoReconnect: false,
+    connected: false,
+    settings: {
+      profile: {
+        height: 168,
+        weight: 65,
+        age: 28,
+        male: false,
+        steps: 8000,
+        sleep: 480,
+      },
+    },
+  });
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+  expect(NativeModules.Band.reconnectRememberedBand).not.toHaveBeenCalled();
+  await press('Open settings');
+  expect(text()).toContain('168 cm');
+  expect(text()).toContain('08:00');
+  await press('Back');
+  await press('Manage saved band');
+  expect(text()).toContain('Reconnect saved band');
+});
+
+test('failed reconnect keeps saved settings and does not loop', async () => {
+  await act(async () => screen.unmount());
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    autoReconnect: true,
+    connected: false,
+    settings: {
+      profile: {
+        height: 180,
+        weight: 75,
+        age: 32,
+        male: true,
+        steps: 10000,
+        sleep: 480,
+      },
+    },
+  });
+  NativeModules.Band.reconnectRememberedBand.mockRejectedValue(
+    new Error('Turn on Bluetooth, then try again.'),
+  );
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+  expect(text()).toContain('Turn on Bluetooth, then try again.');
+  expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+  await press('Open settings');
+  expect(text()).toContain('180 cm');
+  expect(text()).toContain('75 kg');
+});
+test('syncs multiple sleep sessions, displays durations, and clears them on disconnect', async () => {
+  NativeModules.Band.readSleep.mockResolvedValueOnce({
+    days: 3,
+    truncated: false,
+    records: [
+      {
+        id: 'night',
+        date: '2026-11-12',
+        dayOffset: 0,
+        start: '23:10',
+        end: '06:40',
+        totalMinutes: 450,
+        deepMinutes: 120,
+        lightMinutes: 300,
+        wakeCount: 2,
+        quality: 4,
+      },
+      {
+        id: 'nap',
+        date: '2026-11-12',
+        dayOffset: 0,
+        start: '14:00',
+        end: '14:30',
+        totalMinutes: 30,
+        deepMinutes: 0,
+        lightMinutes: 30,
+        wakeCount: 0,
+        quality: 0,
+      },
+    ],
+  });
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  await pull();
+  expect(text()).toContain('7h 30m');
+  await press('View sleep details');
+  expect(text()).toContain('30m');
+  expect(text()).toContain('23:10');
+  expect(text()).toContain('Band quality 4/5');
+  expect(NativeModules.Band.readSleep).toHaveBeenCalledTimes(1);
+  await emit({ type: 'state', state: 'disconnected' });
+  expect(text()).not.toContain('23:10');
+  expect(text()).toContain('Connect your band to see your sleep records.');
+});
+test('distinguishes empty sleep history from a failed sync', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  await pull();
+  expect(text()).toContain('No sleep records found');
+  NativeModules.Band.readSleep.mockRejectedValueOnce(
+    new Error('Sleep sync timed out'),
+  );
+  await pull();
+  expect(text()).toContain('Sleep sync timed out');
+});
+afterEach(async () => {
+  await act(async () => screen.unmount());
+  jest.restoreAllMocks();
+});
+test('shows no fabricated measurements and blocks measurement until connected', async () => {
+  expect(text()).toContain('Build your daily picture');
+  await press('Open health');
+  expect(text()).toContain('Connect your band to take a reading.');
+  const measure = screen.root
+    .findAll(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.onPress === 'function',
+    )
+    .find(node =>
+      node
+        .findAllByType(Text)
+        .some(t => t.props.children === 'Measure heart rate'),
+    );
+  expect(measure?.props.disabled).toBe(true);
+  expect(NativeModules.Band.readBattery).not.toHaveBeenCalled();
+});
+test('home shows goal rings and offers no sample data', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  expect(text()).toContain('Daily goals');
+  expect(text()).not.toContain('Load demo data');
+  expect(text()).not.toContain('Sample');
+  expect(text()).not.toContain('82%');
+  expect(text().indexOf('Daily goals')).toBeLessThan(text().indexOf('STEPS'));
+  expect(text().indexOf('ENERGY')).toBeLessThan(
+    text().indexOf('Health & rest'),
+  );
+});
+
+test('pull-to-refresh updates quietly without disabling measurement controls', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  let complete!: (value: object) => void;
+  NativeModules.Band.readBattery.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        complete = resolve;
+      }),
+  );
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = screen.root.findByType(RefreshControl).props.onRefresh();
+  });
+  expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(true);
+  const measure = screen.root
+    .findAll(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.onPress === 'function',
+    )
+    .find(node =>
+      node
+        .findAllByType(Text)
+        .some(child => child.props.children === 'Measure heart rate'),
+    )!;
+  expect(measure.props.disabled).toBe(false);
+  await act(async () => {
+    complete({ isPercent: true, value: 75, powerMode: 0, low: false });
+    await pending;
+  });
+  expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(false);
+  await press('Back');
+  expect(text()).toContain('75%');
+  expect(text()).toContain('Learning battery life');
+});
+
+test('a disconnected sync cannot block new measurements or replay queued ones', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  let complete!: (value: object) => void;
+  NativeModules.Band.readBattery.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        complete = resolve;
+      }),
+  );
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = screen.root.findByType(RefreshControl).props.onRefresh();
+  });
+  const heart = screen.root.findAll(
+    node =>
+      node.props.accessibilityRole === 'button' &&
+      typeof node.props.onPress === 'function' &&
+      node
+        .findAllByType(Text)
+        .some(t => t.props.children === 'Measure heart rate'),
+  )[0];
+  await act(async () => {
+    heart.props.onPress();
+  });
+  expect(text()).toContain('Working with your band');
+  expect(NativeModules.Band.startHeart).not.toHaveBeenCalled();
+  await emit({ type: 'state', state: 'disconnected' });
+  expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(false);
+  await emit({ type: 'state', state: 'connected' });
+  await press('Measure heart rate');
+  expect(NativeModules.Band.startHeart).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    complete({ isPercent: true, value: 5 });
+    await pending;
+  });
+  expect(NativeModules.Band.startHeart).toHaveBeenCalledTimes(1);
+  expect(text()).not.toContain('Working with your band');
+});
+
+test('reconnects the remembered band after an unexpected disconnect', async () => {
+  await act(async () => screen.unmount());
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    connected: true,
+    autoReconnect: true,
+    settings: {},
+  });
+  NativeModules.Band.reconnectRememberedBand.mockImplementation(async () => {
+    DeviceEventEmitter.emit('BandEvent', { type: 'state', state: 'connected' });
+  });
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+  jest.useFakeTimers();
+  try {
+    await emit({ type: 'state', state: 'disconnected' });
+    expect(NativeModules.Band.reconnectRememberedBand).not.toHaveBeenCalled();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(2000);
+    });
+    expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Band connected');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('shows the local success animation only after the band connects', async () => {
+  await press('Connect your band');
+  expect(text()).not.toContain('Connected successfully');
+  await emit({ type: 'state', state: 'connecting' });
+  expect(text()).not.toContain('Connected successfully');
+  await emit({ type: 'state', state: 'connected' });
+  expect(text()).toContain('Connected successfully');
+  expect(text()).not.toMatch(/sketchfab|3D preview/i);
+  await emit({ type: 'state', state: 'disconnected' });
+  expect(text()).not.toContain('Connected successfully');
+});
+
+test('scans, verifies a selected band, and reads battery before activity', async () => {
+  await press('Connect your band');
+  expect(screen.root.findAllByType(TextInput)).toHaveLength(0);
+  await press('Search for a band');
+  expect(NativeModules.Band.scan).toHaveBeenCalledTimes(1);
+  await emit({
+    type: 'device',
+    name: 'Test Band',
+    address: 'AA:BB:CC:DD:EE:FF',
+    rssi: -55,
+  });
+  await press('Connect ↗');
+  expect(NativeModules.Band.connect).toHaveBeenCalledWith(
+    'AA:BB:CC:DD:EE:FF',
+    '0000',
+  );
+  expect(
+    NativeModules.Band.readBattery.mock.invocationCallOrder[0],
+  ).toBeLessThan(NativeModules.Band.readActivity.mock.invocationCallOrder[0]);
+  await emit({ type: 'state', state: 'connected' });
+  await press('Back');
+  expect(text()).toContain('80%');
+  expect(text()).toContain('Charging');
+});
+
+test('goal rings use saved targets and clear after disconnecting', async () => {
+  await press('Connect your band');
+  await press('Search for a band');
+  await emit({
+    type: 'device',
+    name: 'VIGOR',
+    address: 'AA:BB:CC:DD:EE:FF',
+    rssi: -50,
+  });
+  await press('Connect to Fitness band');
+  expect(text()).not.toMatch(/vigor|veepoo/i);
+  await emit({ type: 'state', state: 'connected' });
+  await act(async () => {
+    screen.root
+      .findByType(require('../DeviceFeatures').default)
+      .props.onGoalsSaved({ steps: 2000, sleep: 480 });
+  });
+  await press('Back');
+  expect(text()).toContain('62%');
+  expect(text()).toContain('1,234 / 2,000 steps');
+  await emit({ type: 'state', state: 'disconnected' });
+  expect(text()).not.toContain('62%');
+  expect(text()).not.toContain('Daily goals');
+});
+
+test('can return to default connection after entering a custom code', async () => {
+  await press('Connect your band');
+  await press('Use a custom band code');
+  await act(async () => {
+    screen.root.findByType(TextInput).props.onChangeText('1234');
+  });
+  await press('Use default connection');
+  await press('Search for a band');
+  await emit({
+    type: 'device',
+    name: 'VIGOR',
+    address: 'AA:BB:CC:DD:EE:FF',
+    rssi: -55,
+  });
+  await press('Connect to Fitness band');
+  expect(NativeModules.Band.connect).toHaveBeenCalledWith(
+    'AA:BB:CC:DD:EE:FF',
+    '0000',
+  );
+});
+test('displays valid pulse reports and clears data after a lost connection', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  await press('Measure heart rate');
+  await emit({ type: 'heart', bpm: 72, status: 'STATE_HEART_WEAR_ERROR' });
+  expect(text()).toContain('Adjust the band snugly');
+  expect(text()).not.toContain('72');
+  await emit({ type: 'heart', bpm: 72, status: 'STATE_HEART_NORMAL' });
+  expect(text()).toContain('72');
+  await emit({ type: 'state', state: 'disconnected' });
+  expect(text()).not.toContain('72');
+});
+
+test('home has an overview and routes to separate pages without disconnecting', async () => {
+  expect(text()).toContain('Health insights');
+  expect(text()).not.toContain('Measure heart rate');
+  expect(text()).not.toContain('Workout controls');
+  expect(text()).not.toContain('Read monitoring settings');
+  await press('Open workouts');
+  expect(text()).toContain('Find your next move.');
+  expect(text()).not.toContain('Health insights');
+  await press('Back');
+  await press('Open settings');
+  expect(text()).toContain('Profile & goals');
+  expect(text()).not.toContain('Workout controls');
+  await press('Back');
+  expect(text()).not.toContain('GPS & safety');
+  expect(text()).toContain('Health insights');
+  expect(NativeModules.Band.disconnect).not.toHaveBeenCalled();
+});
+
+test('home goals and summary tiles open the matching detail pages', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await pull();
+  await press('Open steps goal details');
+  expect(text()).toContain('Movement');
+  expect(text()).toContain('1,234');
+  await press('Edit step goal');
+  expect(text()).toContain('Profile & goals');
+  await press('Back');
+  expect(text()).toContain('Movement');
+  await press('Back');
+  await press('View activity details');
+  expect(text()).toContain('Movement');
+  await press('Back');
+  await press('Open sleep goal details');
+  expect(text()).toContain('TIME IN BED');
+  await press('Back');
+  await press('View latest sleep details');
+  expect(text()).toContain('TIME ASLEEP');
+  await press('Back');
+  await press('View heart rate details');
+  expect(text()).toContain('Measure heart rate');
+  expect(text()).not.toContain('Rest & recovery');
+  expect(text()).not.toContain('Measure temperature');
+  await press('Back');
+  expect(text()).toContain('Daily goals');
+  expect(NativeModules.Band.disconnect).not.toHaveBeenCalled();
+});
+
+test('ECG is accessible from home and stays disabled when the band does not support it', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open ecg');
+  expect(text()).toContain('ELECTROCARDIOGRAM');
+  const start = screen.root.findAll(
+    node =>
+      node.props.accessibilityLabel === 'Start ECG recording' &&
+      typeof node.props.onPress === 'function',
+  )[0];
+  expect(start.props.disabled).toBe(true);
+  await press('Back');
+  expect(text()).toContain('Daily goals');
+});
+
+test('Back returns to the previous page and retains each page scroll position', async () => {
+  const scrollTo = async (y: number) => {
+    await act(async () => {
+      screen.root.findByType(ScrollView).props.onContentSizeChange(400, 3000);
+      screen.root.findByType(ScrollView).props.onScroll({
+        nativeEvent: { contentOffset: { x: 0, y } },
+      });
+    });
+  };
+  await scrollTo(480);
+  await press('Open health');
+  await scrollTo(260);
+  const monitoring = screen.root.findAll(
+    node =>
+      node.props.accessibilityRole === 'button' &&
+      typeof node.props.onPress === 'function' &&
+      node
+        .findAllByType(Text)
+        .some(
+          t =>
+            typeof t.props.children === 'string' &&
+            t.props.children.startsWith('Monitoring settings'),
+        ),
+  )[0];
+  await act(async () => monitoring.props.onPress());
+  expect(text()).toContain('Automatic heart-rate monitoring');
+  expect(text()).not.toContain('Profile & goals');
+  expect(text()).not.toContain('Reminders');
+  await press('Back');
+  expect(text()).toContain('Measure heart rate');
+  expect(screen.root.findByType(ScrollView).props.contentOffset.y).toBe(260);
+  await press('Back');
+  expect(text()).toContain('Health insights');
+  expect(screen.root.findByType(ScrollView).props.contentOffset.y).toBe(480);
+});
+
+test('keeps an advanced measurement alive across navigation and updates home insights', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  let resolve!: (value: object) => void;
+  NativeModules.Band.deviceCommand.mockImplementationOnce(
+    () =>
+      new Promise(done => {
+        resolve = done;
+      }),
+  );
+  const measure = screen.root
+    .findAll(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.onPress === 'function',
+    )
+    .find(node =>
+      node
+        .findAllByType(Text)
+        .some(t => t.props.children === 'Measure blood oxygen'),
+    )!;
+  await act(async () => {
+    measure.props.onPress();
+  });
+  await press('Back');
+  expect(text()).toContain('A health measurement is in progress.');
+  expect(text()).toContain('Stop active measurement');
+  await act(async () => resolve({ oxygen: 98, recordedAt: Date.now() }));
+  expect(text()).toContain('Latest blood oxygen: 98 %');
+  expect(text()).not.toContain('A health measurement is in progress.');
+  await press('Open health');
+  expect(text()).toContain('98 %');
+  expect(NativeModules.Band.disconnect).not.toHaveBeenCalled();
+  await emit({ type: 'state', state: 'disconnected' });
+  await press('Back');
+  expect(text()).not.toContain('98 %');
+});

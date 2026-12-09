@@ -1,0 +1,1232 @@
+package com.pulseband;
+
+import android.content.Context;
+import android.os.Handler;
+import com.facebook.react.bridge.*;
+import com.inuker.bluetooth.library.Code;
+import com.veepoo.protocol.VPOperateManager;
+import com.veepoo.protocol.listener.IHealthRemindListener;
+import com.veepoo.protocol.listener.data.*;
+import com.veepoo.protocol.model.datas.*;
+import com.veepoo.protocol.model.enums.*;
+import com.veepoo.protocol.model.settings.*;
+import com.veepoo.protocol.shareprence.VpSpGetUtil;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.*;
+import java.util.function.BiConsumer;
+import java.util.function.IntConsumer;
+
+/** Model features, with bounded transfers and no raw waveform collection. */
+final class BandFeatures {
+  private final Context context;
+  private final Handler handler;
+  private final BiConsumer<String, WritableMap> emit;
+  private VPOperateManager sdk;
+  private VpSpGetUtil support;
+  private int epoch;
+  private boolean attached;
+  private int historyDays = 3;
+
+  void setHistoryDays(int days) {
+    if (days > 0) historyDays = Math.min(7, days);
+  }
+
+  private java.util.function.Consumer<IntConsumer> stopMeasurement;
+  private BandModule.FeatureRequest safetyRequest, eventRequest;
+  private boolean requestedSafety;
+  private final Map<String, AutoMeasureData> auto = new LinkedHashMap<>();
+  private CustomSettingData customSetting;
+  private final Map<String, HealthRemind> reminders = new LinkedHashMap<>();
+  private final Map<Integer, Contact> contacts = new LinkedHashMap<>();
+
+  BandFeatures(Context context, Handler handler, BiConsumer<String, WritableMap> emit) {
+    this.context = context;
+    this.handler = handler;
+    this.emit = emit;
+  }
+
+  boolean isMeasuring() {
+    return stopMeasurement != null;
+  }
+
+  void stop(IntConsumer done) {
+    java.util.function.Consumer<IntConsumer> stop = stopMeasurement;
+    stopMeasurement = null;
+    try {
+      if (stop == null) done.accept(Code.REQUEST_SUCCESS);
+      else stop.accept(done);
+    } catch (Exception | LinkageError e) {
+      done.accept(-1);
+    }
+  }
+
+  void reset() {
+    epoch++;
+    attached = false;
+    if (isMeasuring()) stop(code -> {});
+    auto.clear();
+    customSetting = null;
+    reminders.clear();
+    contacts.clear();
+    safetyRequest = null;
+    eventRequest = null;
+    historyDays = 3;
+  }
+
+  WritableMap capabilities(VPOperateManager manager) {
+    sdk = manager;
+    support = VpSpGetUtil.getVpSpVariInstance(context);
+    WritableMap m = Arguments.createMap();
+    m.putBoolean("oxygen", support.isSupportSpo2h());
+    m.putBoolean("bloodPressure", support.isSupportBp());
+    m.putBoolean("temperature", support.isSupportReadTempture());
+    m.putBoolean("temperatureMeasure", support.isSupportCheckTemptureByApp());
+    m.putBoolean("hrv", support.isSupportHRV());
+    m.putBoolean("hrvMeasure", support.isSupportHrvAppDetect());
+    m.putBoolean("ecgDevice", support.isSupportECG());
+    m.putBoolean("ecgMultiLead", support.isSupportEcgMultiLead());
+    m.putBoolean("ecg", support.isSupportECG());
+    m.putBoolean("stress", support.isSupportStress());
+    m.putBoolean("glucose", support.isSupportBloodGlucose());
+    m.putBoolean("glucoseMeasure", support.isSupportBloodGlucoseDetect());
+    m.putBoolean("bloodComponents", support.isSupportBloodComponent());
+    m.putBoolean("bloodComponentsMeasure", support.isSupportBloodComponentDetect());
+    m.putBoolean("bodyComposition", support.isSupportBodyComponent());
+    m.putBoolean("autoMonitoring", support.isSupportAutoMeasure());
+    m.putBoolean("manualHistory", support.isSupportReadDeviceManual());
+    m.putBoolean("workouts", support.isSupportSportModel());
+    m.putBoolean("workoutControl", support.isSupportSportStatus());
+    m.putBoolean("legacyWorkoutControl", support.isSupportAppOpenSport());
+    m.putBoolean("reminders", support.isSupportHealthRemind());
+    m.putBoolean("heartAlert", support.isSupportHeartwaring());
+    m.putBoolean("women", support.isSupportWomenSetting());
+    m.putBoolean("findBand", support.isSupportFindDeviceByPhone());
+    m.putBoolean("safety", support.isSupportSafetyProtection());
+    m.putBoolean("fallDetection", support.isSupportFallDetection());
+    m.putBoolean("events", support.isSupportRemindEvent());
+    m.putBoolean("contacts", support.isSupportContactFunction());
+    m.putBoolean("sosContacts", support.isSupportSOSContactFunction());
+    m.putBoolean("precisionSleep", support.isSupportPreciseSleep());
+    m.putInt("historyDays", historyDays);
+    attach();
+    return m;
+  }
+
+  // Listeners keep the connection epoch, independent of individual request lifetimes.
+  private void attach() {
+    if (attached) return;
+    attached = true;
+    int session = epoch;
+    BiConsumer<String, Object> report =
+        (kind, value) ->
+            handler.post(
+                () -> {
+                  if (session != epoch) return;
+                  WritableMap event = Arguments.createMap();
+                  event.putString("kind", kind);
+                  event.putMap("data", snapshot(value));
+                  emit.accept("deviceFeature", event);
+                });
+    sdk.settingSOSListener(() -> report.accept("sos", null));
+    if (support.isSupportSportStatus())
+      sdk.setSportControlReportListener(data -> report.accept("workout", data));
+    if (support.isSupportRemindEvent())
+      sdk.setReminderEventReportListener(
+          listener(
+              IRemindEventListener.class,
+              (name, args) -> {
+                if (name.equals("onRemindEventRead"))
+                  handler.post(
+                      () -> {
+                        if (session == epoch && eventRequest != null && eventRequest.current()) {
+                          eventRequest.resolve(records("safetyEvent", (List<?>) args[0]));
+                          eventRequest = null;
+                        }
+                      });
+                if (name.equals("onRemindEventReport")
+                    && args.length > 0
+                    && args[0] instanceof List)
+                  for (Object item : (List<?>) args[0]) report.accept("safetyEvent", item);
+              }));
+    if (support.isSupportSafetyProtection()) {
+      sdk.addGnssLocationOptListener(
+          listener(
+              IGNSSOptListener.class,
+              (name, args) -> {
+                if (name.equals("onDeviceGNSSOptReport")) report.accept("location", args[1]);
+              }));
+      sdk.addSafetyProtectionOptListener(
+          listener(
+              ISafetyProtectionOptListener.class,
+              (name, args) -> {
+                WritableMap data = Arguments.createMap();
+                data.putString("status", name);
+                if (args.length > 0) data.putString("value", String.valueOf(args[0]));
+                handler.post(
+                    () -> {
+                      if (session == epoch) {
+                        WritableMap event = Arguments.createMap();
+                        event.putString("kind", "safety");
+                        event.putMap("data", data);
+                        emit.accept("deviceFeature", event);
+                        if (safetyRequest != null && safetyRequest.current()) {
+                          if (name.equals("onPhoneSafetyProtectionStartError")) {
+                            safetyRequest.reject(
+                                "The band could not start safety mode: " + args[0]);
+                            safetyRequest = null;
+                          } else if (args.length > 0
+                              && args[0] instanceof Boolean
+                              && (Boolean) args[0] == requestedSafety) {
+                            WritableMap result = Arguments.createMap();
+                            result.putBoolean("enabled", requestedSafety);
+                            safetyRequest.resolve(result);
+                            safetyRequest = null;
+                          }
+                        }
+                      }
+                    });
+              }));
+    }
+  }
+
+  void execute(
+      VPOperateManager manager, String action, ReadableMap options, BandModule.FeatureRequest r) {
+    capabilities(manager);
+    switch (action) {
+      case "measure":
+        measure(options.getString("kind"), r);
+        break;
+      case "heartHistory":
+        daily(r, false);
+        break;
+      case "dailyHistory":
+        daily(r, false);
+        break;
+      case "metricHistory":
+        metricHistory(options.getString("kind"), r);
+        break;
+      case "manualHistory":
+        manual(r);
+        break;
+      case "bodyHistory":
+        require(support.isSupportBodyComponent());
+        sdk.readBodyComponentData(
+            r::write, list -> r.post(() -> r.resolve(records("bodyComposition", list))));
+        break;
+      case "workoutHistory":
+        workouts(r);
+        break;
+      case "workout":
+        workout(options, r);
+        break;
+      case "readAuto":
+        autoSettings(null, r);
+        break;
+      case "setAuto":
+        autoSettings(options, r);
+        break;
+      case "readCustomAuto":
+        customAutoSettings(null, r);
+        break;
+      case "setCustomAuto":
+        customAutoSettings(options, r);
+        break;
+      case "readSpo2Auto":
+        spo2AutoSettings(null, r);
+        break;
+      case "setSpo2Auto":
+        spo2AutoSettings(options, r);
+        break;
+      case "readReminders":
+        reminderSettings(null, r);
+        break;
+      case "setReminder":
+        reminderSettings(options, r);
+        break;
+      case "readHeartAlert":
+        require(support.isSupportHeartwaring());
+        sdk.readHeartWarning(r::write, data -> r.post(() -> r.resolve(snapshot(data))));
+        break;
+      case "setHeartAlert":
+        require(support.isSupportHeartwaring());
+        int high = options.getInt("high"), low = options.getInt("low");
+        if (low < 30 || high > 220 || low >= high)
+          throw new IllegalArgumentException(
+              "Use heart-rate limits between 30 and 220, with low below high.");
+        sdk.settingHeartWarning(
+            r::write,
+            data ->
+                r.post(
+                    () -> {
+                      if (String.valueOf(data.getStatus()).contains("SUCCESS"))
+                        r.resolve(snapshot(data));
+                      else r.reject("The band did not confirm the heart-rate alert setting.");
+                    }),
+            new HeartWaringSetting(high, low, options.getBoolean("enabled")));
+        break;
+      case "readWomen":
+        women(null, r);
+        break;
+      case "profile":
+        int height = options.getInt("height"),
+            weight = options.getInt("weight"),
+            age = options.getInt("age"),
+            steps = options.getInt("steps"),
+            sleep = options.getInt("sleep");
+        if (height < 30
+            || height > 250
+            || weight < 10
+            || weight > 250
+            || age < 1
+            || age > 120
+            || steps < 100
+            || steps > 60000
+            || sleep < 60
+            || sleep > 1440)
+          throw new IllegalArgumentException("Check the profile and goal values.");
+        sdk.syncPersonInfo(
+            r::write,
+            state ->
+                r.post(
+                    () -> {
+                      if (state == EOprateStauts.OPRATE_SUCCESS) r.resolve(null);
+                      else r.reject("Profile settings were not confirmed.");
+                    }),
+            new PersonInfoData(
+                options.getBoolean("male") ? ESex.MAN : ESex.WOMEN,
+                height,
+                weight,
+                age,
+                steps,
+                sleep));
+        break;
+      case "setWomen":
+        women(options, r);
+        break;
+      case "find":
+        find(options.getBoolean("enabled"), r);
+        break;
+      case "readContacts":
+        contact(null, r);
+        break;
+      case "setSOSContact":
+        contact(options, r);
+        break;
+      case "location":
+        require(support.isSupportSafetyProtection());
+        sdk.requestGnssLocationData(
+            EGnssOptType.SAFETY_PROTECTION,
+            code ->
+                r.post(
+                    () -> {
+                      if (code == Code.REQUEST_SUCCESS) r.resolve(null);
+                      else r.reject("Location request failed.");
+                    }));
+        break;
+      case "safety":
+        require(support.isSupportSafetyProtection());
+        safetyRequest = r;
+        requestedSafety = options.getBoolean("enabled");
+        if (options.getBoolean("enabled")) sdk.startSafetyProtection(r::write);
+        else sdk.stopSafetyProtection(r::write);
+        // Resolve on the device's explicit safety callback, not the Bluetooth write
+        // acknowledgement.
+        break;
+      case "events":
+        require(support.isSupportRemindEvent());
+        eventRequest = r;
+        sdk.readHistoricalDataReminderEvents(r::write, ERemindEvent.ALL, 0);
+        break;
+      default:
+        throw new IllegalArgumentException("Unknown device action.");
+    }
+  }
+
+  private void measure(String kind, BandModule.FeatureRequest r) {
+    if (kind.equals("ecg")) {
+      require(support.isSupportECG());
+      EcgRecording ecg =
+          new EcgRecording(
+              sdk, handler, r, emit, (value, error) -> completeMeasurement(r, value, error));
+      stopMeasurement = ecg::stop;
+      ecg.start();
+      return;
+    }
+    BiConsumer<String, Object[]> callback =
+        (name, args) ->
+            r.post(
+                () -> {
+                  if (name.equals("onDetectError")
+                      && args.length > 1
+                      && (args[1] == EBloodGlucoseStatus.ENABLE
+                          || args[1] == EBloodGlucoseStatus.DETECTING)) return;
+                  if (name.contains("Failed") || name.equals("onDetectError")) {
+                    completeMeasurement(
+                        r, null, "Measurement failed. Check the fit, keep still, and try again.");
+                    return;
+                  }
+                  WritableMap value = null;
+                  if (name.equals("onSpO2HADataChange")) {
+                    Spo2hData d = (Spo2hData) args[0];
+                    if (d.getSpState() == ESPO2HStatus.NOT_SUPPORT) {
+                      completeMeasurement(r, null, "Blood oxygen is not supported.");
+                      return;
+                    }
+                    r.progress(kind, d.getCheckingProgress());
+                    if (d.getDeviceState() == EDeviceStatus.UNPASS_WEAR
+                        || d.getDeviceState() == EDeviceStatus.CHARG_LOW
+                        || d.getDeviceState() == EDeviceStatus.CHARGING
+                        || d.getDeviceState() == EDeviceStatus.BUSY) {
+                      completeMeasurement(
+                          r,
+                          null,
+                          "Blood oxygen could not be measured. Check fit and battery, and stop"
+                              + " other measurements.");
+                      return;
+                    }
+                    if ((d.getDeviceState() == EDeviceStatus.FREE
+                            || d.getDeviceState() == EDeviceStatus.FINISH)
+                        && d.getValue() > 0
+                        && d.getValue() <= 100) value = numbers("oxygen", d.getValue());
+                  } else if (name.equals("onDataChange") && args[0] instanceof BpData) {
+                    BpData d = (BpData) args[0];
+                    r.progress(kind, d.getProgress());
+                    if (d.getStatus() != EBPDetectStatus.STATE_BP_NORMAL) {
+                      completeMeasurement(
+                          r, null, "Band could not measure blood pressure. Check fit and battery.");
+                      return;
+                    }
+                    if (d.getHighPressure() > 0
+                        && d.getLowPressure() > 0
+                        && (!d.isHaveProgress() || d.getProgress() >= 100)) {
+                      value = numbers("systolic", d.getHighPressure());
+                      value.putDouble("diastolic", d.getLowPressure());
+                    }
+                  } else if (name.equals("onDataChange") && args[0] instanceof TemptureDetectData) {
+                    TemptureDetectData d = (TemptureDetectData) args[0];
+                    r.progress(kind, d.getProgress());
+                    if (d.getOprate() == 0
+                        || (d.getDeviceState() != 0 && d.getDeviceState() != 7)) {
+                      completeMeasurement(
+                          r,
+                          null,
+                          "Temperature measurement is unavailable. Check the band's sensor and"
+                              + " battery.");
+                      return;
+                    }
+                    if (d.getProgress() >= 100 && d.getTempture() > 0 && d.getTempture() < 60) {
+                      value = numbers("temperature", d.getTempture());
+                      if (d.getTemptureBase() > 0 && d.getTemptureBase() < 60)
+                        value.putDouble("surfaceTemperature", d.getTemptureBase());
+                    }
+                  } else if (name.equals("onHrvDetect")) {
+                    int n = (Integer) args[0];
+                    if (n > 0 && n < 255) value = numbers("hrv", n);
+                  } else if (name.equals("onDetectSuccess") && args[0] instanceof Integer) {
+                    value = numbers("stress", (Integer) args[0]);
+                  } else if (name.equals("onDetectSuccess") || name.equals("onDetectComplete")) {
+                    value = snapshot(args[0]);
+                  } else if (name.equals("onBloodGlucoseDetect")) {
+                    r.progress(kind, (Integer) args[0]);
+                    if ((Integer) args[0] >= 100) {
+                      float n = (Float) args[1];
+                      value = Arguments.createMap();
+                      if (support.isSupportBloodGlucoseRiskAssessment()) {
+                        if (args[2] != EBloodGlucoseRiskLevel.NONE)
+                          value.putString("glucoseRisk", String.valueOf(args[2]));
+                      } else if (n > 0 && n < 100) value.putDouble("glucose", n);
+                    }
+                  } else if (name.equals("onDetecting")
+                      && args.length > 0
+                      && args[0] instanceof Integer) {
+                    r.progress(kind, (Integer) args[0]);
+                  } else if (name.equals("onDetectStop")
+                      || name.equals("onBloodGlucoseStopDetect")) {
+                    completeMeasurement(
+                        r, null, "The band stopped without returning a valid result.");
+                    return;
+                  }
+                  if (value != null && value.toHashMap().size() > 0) {
+                    value.putString("kind", kind);
+                    value.putDouble("recordedAt", System.currentTimeMillis());
+                    completeMeasurement(r, value, null);
+                  }
+                });
+    switch (kind) {
+      case "oxygen":
+        require(support.isSupportSpo2h());
+        ISpo2hDataListener oxygen = listener(ISpo2hDataListener.class, callback);
+        stopMeasurement = done -> sdk.stopDetectSPO2H(done::accept, oxygen);
+        sdk.startDetectSPO2H(r::write, oxygen);
+        break;
+      case "bloodPressure":
+        require(support.isSupportBp());
+        stopMeasurement =
+            done -> sdk.stopDetectBP(done::accept, EBPDetectModel.DETECT_MODEL_PUBLIC);
+        sdk.startDetectBP(
+            r::write,
+            listener(IBPDetectDataListener.class, callback),
+            EBPDetectModel.DETECT_MODEL_PUBLIC);
+        break;
+      case "temperature":
+        require(support.isSupportCheckTemptureByApp());
+        ITemptureDetectDataListener temperature =
+            listener(ITemptureDetectDataListener.class, callback);
+        stopMeasurement = done -> sdk.stopDetectTempture(done::accept, temperature);
+        sdk.startDetectTempture(r::write, temperature);
+        break;
+      case "hrv":
+        require(support.isSupportHrvAppDetect());
+        IHrvDetectListener hrv = listener(IHrvDetectListener.class, callback);
+        stopMeasurement = done -> sdk.stopDetectHrv(done::accept, hrv);
+        sdk.startDetectHrv(r::write, hrv);
+        break;
+      case "stress":
+        require(support.isSupportStress());
+        stopMeasurement = done -> sdk.stopDetectPressure(done::accept);
+        sdk.startDetectPressure(r::write, listener(IPressureDetectListener.class, callback));
+        break;
+      case "glucose":
+        require(support.isSupportBloodGlucoseDetect());
+        IBloodGlucoseChangeListener glucose = listener(IBloodGlucoseChangeListener.class, callback);
+        stopMeasurement = done -> sdk.stopBloodGlucoseDetect(done::accept, glucose);
+        sdk.startBloodGlucoseDetect(r::write, glucose);
+        break;
+      case "bloodComponents":
+        require(support.isSupportBloodComponentDetect());
+        stopMeasurement = done -> sdk.stopDetectBloodComponent(done::accept);
+        sdk.startDetectBloodComponent(
+            r::write, false, listener(IBloodComponentDetectListener.class, callback));
+        break;
+      case "bodyComposition":
+        require(support.isSupportBodyComponent());
+        stopMeasurement = done -> sdk.stopDetectBodyComponent(done::accept);
+        sdk.startDetectBodyComponent(
+            r::write, listener(IBodyComponentDetectListener.class, callback));
+        break;
+      default:
+        throw new IllegalArgumentException("Unsupported measurement.");
+    }
+  }
+
+  private void completeMeasurement(BandModule.FeatureRequest r, WritableMap value, String error) {
+    if (!isMeasuring()) return;
+    stop(
+        code ->
+            r.post(
+                () -> {
+                  if (code != Code.REQUEST_SUCCESS) r.measurementStopFailed();
+                  else if (error != null) r.reject(error);
+                  else r.resolve(value);
+                }));
+  }
+
+  private void metricHistory(String kind, BandModule.FeatureRequest r) {
+    List<WritableMap> result = new ArrayList<>();
+    BiConsumer<String, Object[]> cb =
+        (name, args) ->
+            r.post(
+                () -> {
+                  if (name.equals("onReadTimeout")) r.reject("History transfer timed out.");
+                  else if (name.equals("onReadOriginProgress"))
+                    r.progress("history", Math.round((Float) args[0] * 100));
+                  else if (name.equals("onReadOriginComplete")) r.resolve(array(result));
+                  else if (name.equals("onHRVOriginListener")) {
+                    HRVOriginData d = (HRVOriginData) args[0];
+                    if (d.getHrvValue() > 0 && d.getHrvValue() < 255)
+                      add(result, kind, d.getmTime(), numbers("hrv", d.getHrvValue()));
+                  } else if (name.equals("onSpo2hOriginListener")) {
+                    Spo2hOriginData d = (Spo2hOriginData) args[0];
+                    if (d.getOxygenValue() > 0 && d.getOxygenValue() <= 100)
+                      add(result, kind, d.getmTime(), numbers("oxygen", d.getOxygenValue()));
+                  } else if (name.equals("onTemptureDataListDataChange"))
+                    for (Object item : (List<?>) args[0]) {
+                      TemptureData d = (TemptureData) item;
+                      WritableMap v = Arguments.createMap();
+                      positive(v, "temperature", d.getTempture(), 60);
+                      positive(v, "surfaceTemperature", d.getBaseTempture(), 60);
+                      if (!v.toHashMap().isEmpty()) add(result, kind, d.getmTime(), v);
+                    }
+                });
+    ReadOriginSetting setting = new ReadOriginSetting(0, 1, false, historyDays);
+    switch (kind) {
+      case "hrv":
+        require(support.isSupportHRV());
+        sdk.readHRVOriginBySetting(r::write, listener(IHRVOriginDataListener.class, cb), setting);
+        break;
+      case "oxygen":
+        require(support.isSupportSpo2h());
+        sdk.readSpo2hOriginBySetting(
+            r::write, listener(ISpo2hOriginDataListener.class, cb), setting);
+        break;
+      case "temperature":
+        require(support.isSupportReadTempture());
+        sdk.readTemptureDataBySetting(r::write, listener(ITemptureDataListener.class, cb), setting);
+        break;
+      default:
+        throw new IllegalArgumentException("Unsupported history type.");
+    }
+  }
+
+  private void daily(BandModule.FeatureRequest r, boolean heartOnly) {
+    List<WritableMap> result = new ArrayList<>();
+    BiConsumer<String, Object[]> cb =
+        (name, args) ->
+            r.post(
+                () -> {
+                  if (name.equals("onReadTimeout")) {
+                    r.reject("Health history transfer timed out.");
+                    return;
+                  }
+                  if (name.equals("onReadOriginProgress"))
+                    r.progress("history", Math.round((Float) args[0] * 100));
+                  if (name.equals("onOringinFiveMinuteDataChange"))
+                    addDailyRecord(result, (OriginData) args[0], heartOnly);
+                  if (name.equals("onOriginFiveMinuteListDataChange"))
+                    for (Object item : (List<?>) args[0])
+                      addDailyRecord(result, (OriginData) item, heartOnly);
+                  if (!heartOnly && name.equals("onOriginHRVOriginListDataChange"))
+                    for (Object item : (List<?>) args[0]) {
+                      HRVOriginData d = (HRVOriginData) item;
+                      if (d.getHrvValue() > 0 && d.getHrvValue() < 255)
+                        add(result, "hrv", d.getmTime(), numbers("hrv", d.getHrvValue()));
+                    }
+                  if (!heartOnly && name.equals("onOriginSpo2OriginListDataChange"))
+                    for (Object item : (List<?>) args[0]) {
+                      Spo2hOriginData d = (Spo2hOriginData) item;
+                      if (d.getOxygenValue() > 0 && d.getOxygenValue() <= 100)
+                        add(result, "oxygen", d.getmTime(), numbers("oxygen", d.getOxygenValue()));
+                    }
+                  if (name.equals("onReadOriginComplete")) r.resolve(array(result));
+                });
+    int version = support.getOriginProtocolVersion();
+    IOriginProgressListener l =
+        version == 3 || version == 5
+            ? listener(IOriginData3Listener.class, cb)
+            : listener(IOriginDataListener.class, cb);
+    sdk.readOriginDataBySetting(r::write, l, new ReadOriginSetting(0, 1, true, historyDays));
+  }
+
+  private static void addDailyRecord(List<WritableMap> result, OriginData data, boolean heartOnly) {
+    if (!heartOnly) {
+      addDaily(result, data);
+      return;
+    }
+    WritableMap values = Arguments.createMap();
+    positive(values, "heartRate", data.getRateValue(), 254);
+    if (data instanceof OriginData3) last(values, "heartRate", ((OriginData3) data).getPpgs(), 254);
+    if (values.hasKey("heartRate")) add(result, "heartRate", data.getmTime(), values);
+  }
+
+  private static void addDaily(List<WritableMap> result, OriginData d) {
+    WritableMap v = Arguments.createMap();
+    positive(v, "heartRate", d.getRateValue(), 254);
+    positive(v, "systolic", d.getHighValue(), 300);
+    positive(v, "diastolic", d.getLowValue(), 200);
+    positive(v, "temperature", d.getTemperature(), 60);
+    positive(v, "surfaceTemperature", d.getBaseTemperature(), 60);
+    if (d instanceof OriginData3) {
+      OriginData3 a = (OriginData3) d;
+      last(v, "heartRate", a.getPpgs(), 254);
+      last(v, "oxygen", a.getOxygens(), 100);
+      positive(v, "glucose", a.getBloodGlucose(), 100);
+      positive(v, "stress", a.getPressure(), 100);
+      if (a.getBloodComponent() != null)
+        v.putMap("bloodComponents", snapshot(a.getBloodComponent()));
+    }
+    if (!v.toHashMap().isEmpty()) add(result, "daily", d.getmTime(), v);
+  }
+
+  private void manual(BandModule.FeatureRequest r) {
+    require(support.isSupportReadDeviceManual());
+    List<WritableMap> result = new ArrayList<>();
+    sdk.readDeviceManualData(
+        r::write,
+        0,
+        Collections.singletonList(DeviceManualDataType.ALL),
+        Collections.singletonList(DeviceManualDataType.ALL),
+        listener(
+            IDeviceManualDetectDataListener.class,
+            (name, args) ->
+                r.post(
+                    () -> {
+                      if (name.equals("onReadFail")) r.reject("Could not read saved measurements.");
+                      else if (name.equals("onReadComplete")) r.resolve(array(result));
+                      else if (name.equals("onReadProgress"))
+                        r.progress("history", Math.round((Float) args[0] * 100));
+                      else if (args.length > 0 && args[0] instanceof List)
+                        for (Object data : (List<?>) args[0]) {
+                          if (result.size() >= 2500) break;
+                          WritableMap record = snapshot(data);
+                          record.putString("kind", name);
+                          result.add(record);
+                        }
+                    })));
+  }
+
+  private void workouts(BandModule.FeatureRequest r) {
+    require(support.isSupportSportModel());
+    List<WritableMap> result = new ArrayList<>();
+    sdk.readSportModelOrigin(
+        r::write,
+        listener(
+            ISportModelOriginListener.class,
+            (name, args) ->
+                r.post(
+                    () -> {
+                      if (name.equals("onReadOriginComplete")) r.resolve(array(result));
+                      else if (name.equals("onReadOriginProgress"))
+                        r.progress("workouts", Math.round((Float) args[0] * 100));
+                      else if ((name.equals("onHeadChangeListListener")
+                              || name.equals("onGPSWatchSportModeHeadChange"))
+                          && result.size() < 128) {
+                        WritableMap record = snapshot(args[0]);
+                        record.putBoolean(
+                            "gpsFormat", name.equals("onGPSWatchSportModeHeadChange"));
+                        int sportId =
+                            name.equals("onGPSWatchSportModeHeadChange")
+                                ? ((SportModelGPSWatchOriginHeadData) args[0]).getSportType()
+                                : ((SportModelOriginHeadData) args[0]).getSportType();
+                        ESportType sportType = ESportType.getSportType(sportId);
+                        if (sportType != null) record.putString("sportKey", sportType.name());
+                        result.add(record);
+                      }
+                    })));
+  }
+
+  private void workout(ReadableMap o, BandModule.FeatureRequest r) {
+    ESportType type = ESportType.valueOf(o.getString("sport"));
+    String control = o.getString("control");
+    if (support.isSupportSportStatus()) {
+      ISportControlOptListener l =
+          listener(
+              ISportControlOptListener.class,
+              (name, args) ->
+                  r.post(
+                      () -> {
+                        if (name.equals("onSportControlOptFail"))
+                          r.reject("The band could not change workout state.");
+                        if (name.equals("onSportControlOptSuccess")) {
+                          if (control.equals("READ")) return;
+                          WritableMap m = Arguments.createMap();
+                          m.putString("control", control);
+                          m.putString("sportType", type.name());
+                          r.resolve(m);
+                        }
+                        if (name.equals("onSportControlDataChange")) r.resolve(snapshot(args[0]));
+                      }));
+      if (control.equals("READ")) sdk.readSportControlInfo(r::write, type, l);
+      else sdk.setSportControlInfo(r::write, ESportControlType.valueOf(control), type, l);
+    } else {
+      require(support.isSupportAppOpenSport());
+      ISportModelStateListener l =
+          listener(
+              ISportModelStateListener.class,
+              (name, args) ->
+                  r.post(
+                      () -> {
+                        if (name.equals("onSportModelStateChange")) {
+                          SportModelStateData data = (SportModelStateData) args[0];
+                          String status = String.valueOf(data.getOprateStauts());
+                          if (status.endsWith("FAIL"))
+                            r.reject("Workout control was rejected by the band.");
+                          else r.resolve(snapshot(data));
+                        } else if (name.equals("onSportStopped")) {
+                          WritableMap data = Arguments.createMap();
+                          data.putBoolean("stopped", true);
+                          data.putString("sportType", type.name());
+                          r.resolve(data);
+                        } else if (name.toLowerCase(Locale.US).contains("fail"))
+                          r.reject("Workout control was rejected by the band.");
+                      }));
+      if (control.equals("START")) sdk.startMultSportModel(r::write, l, type);
+      else if (control.equals("STOP")) sdk.stopSportModel(r::write, l);
+      else if (control.equals("READ")) sdk.readSportModelState(r::write, l);
+      else
+        throw new IllegalArgumentException("Pause and resume are not supported by this firmware.");
+    }
+  }
+
+  private void autoSettings(ReadableMap o, BandModule.FeatureRequest r) {
+    require(support.isSupportAutoMeasure());
+    IAutoMeasureSettingDataListener l =
+        listener(
+            IAutoMeasureSettingDataListener.class,
+            (name, args) ->
+                r.post(
+                    () -> {
+                      if (name.equals("onSettingDataChange")) {
+                        auto.clear();
+                        for (Object item : (List<?>) args[0]) {
+                          AutoMeasureData d = (AutoMeasureData) item;
+                          auto.put(d.getFunType().name(), d);
+                        }
+                        r.resolve(records("auto", new ArrayList<>(auto.values())));
+                      } else if (name.equals("onSettingDataChangeFail"))
+                        r.reject("Automatic monitoring settings were not confirmed.");
+                      else if (name.equals("onSettingDataChangeSuccess") && o != null)
+                        r.resolve(null);
+                    }));
+    if (o == null) {
+      sdk.readAutoMeasureSettingData(r::write, l);
+      return;
+    }
+    AutoMeasureData old = auto.get(o.getString("kind"));
+    if (old == null) throw new IllegalArgumentException("Read monitoring settings before editing.");
+    AutoMeasureData d = new AutoMeasureData();
+    d.setProtocolType(old.getProtocolType());
+    d.setFunType(old.getFunType());
+    d.setSwitchOpen(o.getBoolean("enabled"));
+    d.setStepUnit(old.getStepUnit());
+    d.setSlotModify(old.isSlotModify());
+    d.setIntervalModify(old.isIntervalModify());
+    d.setSupportStartMinute(old.getSupportStartMinute());
+    d.setSupportEndMinute(old.getSupportEndMinute());
+    d.setCurrentStartMinute(old.getCurrentStartMinute());
+    d.setCurrentEndMinute(old.getCurrentEndMinute());
+    d.setMeasureInterval(old.getMeasureInterval());
+    d.setSensitivity(old.getSensitivity());
+    d.setLowOxygenAlertSwitch(old.getLowOxygenAlertSwitch());
+    if (o.hasKey("interval") && old.isIntervalModify()) {
+      int interval = o.getInt("interval");
+      if (interval < Math.max(1, old.getStepUnit())
+          || interval > 1440
+          || (old.getStepUnit() > 0 && interval % old.getStepUnit() != 0))
+        throw new IllegalArgumentException("Interval must match the band's supported minute step.");
+      d.setMeasureInterval(interval);
+    }
+    if (o.hasKey("lowOxygenAlert") && old.getLowOxygenAlertSwitch() >= 0)
+      d.setLowOxygenAlertSwitch(o.getBoolean("lowOxygenAlert") ? 1 : 0);
+    sdk.setAutoMeasureSettingData(r::write, d, l);
+  }
+
+  private static WritableMap customEntry(EFunctionStatus status, boolean open) {
+    WritableMap m = Arguments.createMap();
+    m.putBoolean("supported", status != null && status.isHaveFunction());
+    m.putBoolean("enabled", status != null && status.isHaveFunction() && open);
+    return m;
+  }
+
+  private static WritableMap customMap(CustomSettingData d) {
+    WritableMap m = Arguments.createMap();
+    m.putMap("heart", customEntry(d.getAutoHeartDetect(), d.isOpenAutoHeartDetect()));
+    m.putMap("bp", customEntry(d.getAutoBpDetect(), d.isOpenAutoBpDetect()));
+    m.putMap("hrv", customEntry(d.getAutoHrv(), d.getAutoHrv() != null && d.getAutoHrv().isOpen()));
+    m.putMap(
+        "temperature",
+        customEntry(
+            d.getAutoTemperatureDetect(),
+            d.getAutoTemperatureDetect() != null && d.getAutoTemperatureDetect().isOpen()));
+    m.putMap(
+        "stress",
+        customEntry(d.getStressDetect(), d.getStressDetect() != null && d.getStressDetect().isOpen()));
+    m.putMap(
+        "glucose",
+        customEntry(
+            d.getBloodGlucoseDetection(),
+            d.getBloodGlucoseDetection() != null && d.getBloodGlucoseDetection().isOpen()));
+    m.putMap(
+        "bloodComponents",
+        customEntry(
+            d.getBloodComponentDetect(),
+            d.getBloodComponentDetect() != null && d.getBloodComponentDetect().isOpen()));
+    return m;
+  }
+
+  private static EFunctionStatus toggleStatus(EFunctionStatus current, boolean enabled) {
+    if (current == null || !current.isHaveFunction()) return current;
+    return enabled ? EFunctionStatus.SUPPORT_OPEN : EFunctionStatus.SUPPORT_CLOSE;
+  }
+
+  private void customAutoSettings(ReadableMap o, BandModule.FeatureRequest r) {
+    if (o == null) {
+      sdk.readCustomSetting(
+          r::write,
+          data ->
+              r.post(
+                  () -> {
+                    if (data == null) {
+                      r.reject("Band custom monitoring settings were not returned.");
+                      return;
+                    }
+                    customSetting = data;
+                    r.resolve(customMap(data));
+                  }));
+      return;
+    }
+    if (customSetting == null)
+      throw new IllegalArgumentException("Read custom monitoring settings before editing.");
+    CustomSetting next = new CustomSetting(customSetting);
+    if (o.hasKey("heart")
+        && customSetting.getAutoHeartDetect() != null
+        && customSetting.getAutoHeartDetect().isHaveFunction())
+      next.setOpenAutoHeartDetect(o.getBoolean("heart"));
+    if (o.hasKey("bp")
+        && customSetting.getAutoBpDetect() != null
+        && customSetting.getAutoBpDetect().isHaveFunction())
+      next.setOpenAutoBpDetect(o.getBoolean("bp"));
+    if (o.hasKey("hrv"))
+      next.setIsOpenAutoHRV(toggleStatus(customSetting.getAutoHrv(), o.getBoolean("hrv")));
+    if (o.hasKey("temperature"))
+      next.setIsOpenAutoTemperatureDetect(
+          toggleStatus(customSetting.getAutoTemperatureDetect(), o.getBoolean("temperature")));
+    if (o.hasKey("stress"))
+      next.setStressDetect(toggleStatus(customSetting.getStressDetect(), o.getBoolean("stress")));
+    if (o.hasKey("glucose"))
+      next.setIsOpenBloodGlucoseDetect(
+          toggleStatus(customSetting.getBloodGlucoseDetection(), o.getBoolean("glucose")));
+    if (o.hasKey("bloodComponents"))
+      next.setIsOpenBloodComponentDetect(
+          toggleStatus(customSetting.getBloodComponentDetect(), o.getBoolean("bloodComponents")));
+    sdk.changeCustomSetting(
+        r::write,
+        data ->
+            r.post(
+                () -> {
+                  if (data == null || data.getStatus() == ECustomStatus.FAIL) {
+                    r.reject("Band did not confirm custom monitoring settings.");
+                    return;
+                  }
+                  if (o.hasKey("heart")
+                      && customSetting.getAutoHeartDetect() != null
+                      && customSetting.getAutoHeartDetect().isHaveFunction())
+                    customSetting.setOpenAutoHeartDetect(o.getBoolean("heart"));
+                  if (o.hasKey("bp")
+                      && customSetting.getAutoBpDetect() != null
+                      && customSetting.getAutoBpDetect().isHaveFunction())
+                    customSetting.setOpenAutoBpDetect(o.getBoolean("bp"));
+                  if (o.hasKey("hrv"))
+                    customSetting.setAutoHrv(
+                        toggleStatus(customSetting.getAutoHrv(), o.getBoolean("hrv")));
+                  if (o.hasKey("temperature"))
+                    customSetting.setAutoTemperatureDetect(
+                        toggleStatus(
+                            customSetting.getAutoTemperatureDetect(), o.getBoolean("temperature")));
+                  if (o.hasKey("stress"))
+                    customSetting.setStressDetect(
+                        toggleStatus(customSetting.getStressDetect(), o.getBoolean("stress")));
+                  if (o.hasKey("glucose"))
+                    customSetting.setBloodGlucoseDetection(
+                        toggleStatus(
+                            customSetting.getBloodGlucoseDetection(), o.getBoolean("glucose")));
+                  if (o.hasKey("bloodComponents"))
+                    customSetting.setBloodComponentDetect(
+                        toggleStatus(
+                            customSetting.getBloodComponentDetect(),
+                            o.getBoolean("bloodComponents")));
+                  r.resolve(customMap(customSetting));
+                }),
+        next);
+  }
+
+  private static WritableMap spo2AutoMap(AllSetData d) {
+    WritableMap m = Arguments.createMap();
+    EAllSetStatus st = d.getOprateResult();
+    m.putBoolean("supported", st != EAllSetStatus.UNSUPPORT);
+    m.putBoolean("enabled", d.getIsOpen() == 1 || d.getOpenState() == 1);
+    m.putInt("startHour", d.getStartHour());
+    m.putInt("startMinute", d.getStartMinute());
+    m.putInt("endHour", d.getEndHour());
+    m.putInt("endMinute", d.getEndMinute());
+    return m;
+  }
+
+  private void spo2AutoSettings(ReadableMap o, BandModule.FeatureRequest r) {
+    IAllSetDataListener l =
+        data ->
+            r.post(
+                () -> {
+                  if (data == null) {
+                    r.reject("SpO2 auto-monitoring settings were not returned.");
+                    return;
+                  }
+                  EAllSetStatus st = data.getOprateResult();
+                  if (o != null
+                      && (st == EAllSetStatus.OPEN_FAIL
+                          || st == EAllSetStatus.CLOSE_FAIL
+                          || st == EAllSetStatus.SETTING_FAIL
+                          || st == EAllSetStatus.UNSUPPORT)) {
+                    r.reject("Band did not confirm SpO2 auto-monitoring settings.");
+                    return;
+                  }
+                  r.resolve(spo2AutoMap(data));
+                });
+    if (o == null) {
+      sdk.readSpo2hAutoDetect(r::write, l);
+      return;
+    }
+    int startHour = o.hasKey("startHour") ? o.getInt("startHour") : 0;
+    int startMinute = o.hasKey("startMinute") ? o.getInt("startMinute") : 0;
+    int endHour = o.hasKey("endHour") ? o.getInt("endHour") : 23;
+    int endMinute = o.hasKey("endMinute") ? o.getInt("endMinute") : 59;
+    boolean enabled = o.getBoolean("enabled");
+    sdk.settingSpo2hAutoDetect(
+        r::write,
+        l,
+        new AllSetSetting(
+            EAllSetType.SPO2H_NIGHT_AUTO_DETECT,
+            startHour,
+            startMinute,
+            endHour,
+            endMinute,
+            1,
+            enabled ? 1 : 0));
+  }
+
+  private void reminderSettings(ReadableMap o, BandModule.FeatureRequest r) {
+    require(support.isSupportHealthRemind());
+    IHealthRemindListener l =
+        listener(
+            IHealthRemindListener.class,
+            (name, args) ->
+                r.post(
+                    () -> {
+                      if (name.equals("functionNotSupport") || name.contains("Failed")) {
+                        r.reject("Reminder settings are unavailable or were rejected.");
+                        return;
+                      }
+                      if ((name.equals("onHealthRemindRead") || name.equals("onHealthRemindReport"))
+                          && args[0] != null) {
+                        HealthRemind d = (HealthRemind) args[0];
+                        reminders.put(d.getRemindType().name(), d);
+                      }
+                      if (name.equals("onHealthRemindReadingComplete"))
+                        r.resolve(records("reminder", new ArrayList<>(reminders.values())));
+                      if (name.equals("onHealthRemindSettingSuccess")) r.resolve(snapshot(args[0]));
+                    }));
+    if (o == null) {
+      reminders.clear();
+      sdk.readHealthRemind(HealthRemindType.ALL, l, r::write);
+      return;
+    }
+    HealthRemind old = reminders.get(o.getString("kind"));
+    if (old == null) throw new IllegalArgumentException("Read supported reminders before editing.");
+    int start = o.getInt("start"), end = o.getInt("end"), interval = o.getInt("interval");
+    if (start < 0 || start >= 1440 || end <= start || end >= 1440 || interval < 1 || interval > 255)
+      throw new IllegalArgumentException(
+          "Choose a same-day time window and an interval of 1–255 minutes.");
+    sdk.settingHealthRemind(
+        new HealthRemind(
+            old.getRemindType(),
+            new TimeData(start / 60, start % 60),
+            new TimeData(end / 60, end % 60),
+            interval,
+            o.getBoolean("enabled")),
+        l,
+        r::write);
+  }
+
+  private void women(ReadableMap o, BandModule.FeatureRequest r) {
+    require(support.isSupportWomenSetting());
+    IWomenDataListener l =
+        data ->
+            r.post(
+                () -> {
+                  if (data.getOprateStatus() == EWomenOprateStatus.READ_SUCCESS
+                      || data.getOprateStatus() == EWomenOprateStatus.SETTING_SUCCESS)
+                    r.resolve(
+                        data.getWomenSetting() == null ? null : snapshot(data.getWomenSetting()));
+                  else r.reject("Cycle settings were not confirmed by the band.");
+                });
+    if (o == null) {
+      sdk.readWomenState(r::write, l);
+      return;
+    }
+    int period = o.getInt("period"), cycle = o.getInt("cycle");
+    String[] date = o.getString("date").split("-");
+    if (date.length != 3 || period < 1 || period > 15 || cycle < 15 || cycle > 60)
+      throw new IllegalArgumentException("Check the date, period length, and cycle length.");
+    Calendar cal = Calendar.getInstance();
+    cal.setLenient(false);
+    cal.set(Integer.parseInt(date[0]), Integer.parseInt(date[1]) - 1, Integer.parseInt(date[2]));
+    cal.getTime();
+    sdk.settingWomenState(
+        r::write,
+        l,
+        new WomenSetting(
+            o.getBoolean("enabled") ? EWomenStatus.MENES : EWomenStatus.NONE,
+            period,
+            cycle,
+            new TimeData(
+                Integer.parseInt(date[0]), Integer.parseInt(date[1]), Integer.parseInt(date[2]))));
+  }
+
+  private void find(boolean enabled, BandModule.FeatureRequest r) {
+    require(support.isSupportFindDeviceByPhone());
+    IFindDevicelistener l =
+        listener(
+            IFindDevicelistener.class,
+            (name, args) ->
+                r.post(
+                    () -> {
+                      if (name.equals("unSupportFindDeviceByPhone"))
+                        r.reject("Find band is not supported.");
+                      else r.resolve(null);
+                    }));
+    if (enabled) sdk.startFindDeviceByPhone(r::write, l);
+    else sdk.stopFindDeviceByPhone(r::write, l);
+  }
+
+  private void contact(ReadableMap o, BandModule.FeatureRequest r) {
+    require(support.isSupportContactFunction());
+    IContactOptListener l =
+        listener(
+            IContactOptListener.class,
+            (name, args) ->
+                r.post(
+                    () -> {
+                      if (name.equals("onContactReadSuccess")) {
+                        contacts.clear();
+                        for (Object c : (List<?>) args[0])
+                          contacts.put(((Contact) c).getContactID(), (Contact) c);
+                        r.resolve(records("contact", new ArrayList<>(contacts.values())));
+                      } else if (name.equals("onContactOptSuccess")) r.resolve(null);
+                      else if (name.contains("Failed"))
+                        r.reject("The band could not update emergency contacts.");
+                      else if (name.equals("onContactReadASSameCRC"))
+                        r.resolve(records("contact", new ArrayList<>(contacts.values())));
+                    }));
+    if (o == null) {
+      sdk.readContact(0, l, r::write);
+      return;
+    }
+    require(support.isSupportSOSContactFunction());
+    Contact c = contacts.get(o.getInt("id"));
+    if (c == null)
+      throw new IllegalArgumentException("Read contacts and select an existing contact first.");
+    sdk.setContactSOSState(o.getBoolean("enabled"), c, l, r::write);
+  }
+
+  private static void require(boolean supported) {
+    if (!supported)
+      throw new IllegalArgumentException(
+          "This feature is not reported as supported by the connected band.");
+  }
+
+  /** SDK listener interfaces often have many optional callbacks; route them on the host looper. */
+  private static <T> T listener(Class<T> type, BiConsumer<String, Object[]> callback) {
+    return type.cast(
+        Proxy.newProxyInstance(
+            type.getClassLoader(),
+            new Class<?>[] {type},
+            (proxy, method, args) -> {
+              if (method.getDeclaringClass() == Object.class) {
+                if (method.getName().equals("hashCode")) return System.identityHashCode(proxy);
+                if (method.getName().equals("equals")) return proxy == args[0];
+                return type.getSimpleName();
+              }
+              callback.accept(method.getName(), args == null ? new Object[0] : args);
+              return null;
+            }));
+  }
+
+  // Generic records exclude raw arrays. User-started ECG previews use EcgRecording's bounded
+  // channel.
+  private static final String[] FIELDS =
+      ("TimeStamp,Timestamp,TimeBean,StartTime,StopTime,Date,Clock,Year,Month,Day,Hour,Minute,Second,"
+           + "HeartRate,Heart,Rate,Oxygen,BloodOxygen,BloodOxygenValue,BloodGlucose,BloodGlucoseValue,Risk,Pressure,Stress,Hrv,HrvValue,BodyTemperature,Temperature,BaseTemperature,Tempture,HighValue,LowValue,"
+           + "Systolic,Diastolic,HighPressure,LowPressure,Value,TestStatus,ResultCredibility,"
+           + "UricAcid,TCHO,TAG,HDL,LDL,BMI,BodyFatRate,FatRate,FFM,MuscleRate,MuscleMass,SubcutaneousFat,BodyWater,WaterContent,"
+           + "SkeletalMuscleRate,BoneMass,ProteinProportion,ProteinMass,BasalMetabolicRate,BloodComponent,BloodComponents,BodyComponent,"
+           + "SportType,SportTime,SportDuration,StepCount,Distance,Kcals,Calories,PauseCount,PauseTime,AverRate,AvgHeartRate,PeisuFormat,OxSportDuration,"
+           + "RunState,DeviceState,OpCode,Pace,Speed,GpsSignal,GnssSport,DeviceStauts,OprateStauts,SportModeType,HasGpsInfo,HeartHigh,HeartLow,Open,Status,FunType,SwitchOpen,StepUnit,SlotModify,IntervalModify,MeasureInterval,"
+           + "CurrentStartMinute,CurrentEndMinute,LowOxygenAlertSwitch,RemindType,EndTime,Interval,WomenStatus,MenseLength,MenesInterval,MenesLasterday,"
+           + "ContactID,Name,PhoneNumber,SettingSOS,SupportSOS,State,Latitude,Longitude,Altitude,RemindEvent,SportStatus,Attitude")
+          .split(",");
+
+  static WritableMap snapshot(Object value) {
+    return snapshot(value, 0);
+  }
+
+  private static WritableMap snapshot(Object value, int depth) {
+    WritableMap result = Arguments.createMap();
+    if (value == null || depth > 3) return result;
+    for (String field : FIELDS) {
+      Object v = null;
+      try {
+        Method getter;
+        try {
+          getter = value.getClass().getMethod("get" + field);
+        } catch (NoSuchMethodException e) {
+          try {
+            getter = value.getClass().getMethod("is" + field);
+          } catch (NoSuchMethodException notBoolean) {
+            getter =
+                value
+                    .getClass()
+                    .getMethod("get" + Character.toLowerCase(field.charAt(0)) + field.substring(1));
+          }
+        }
+        v = getter.invoke(value);
+      } catch (Exception ignored) {
+        continue;
+      }
+      String key = Character.toLowerCase(field.charAt(0)) + field.substring(1);
+      if (v instanceof Boolean) result.putBoolean(key, (Boolean) v);
+      else if (v instanceof Number) {
+        double n = ((Number) v).doubleValue();
+        if (Double.isFinite(n)) result.putDouble(key, n);
+      } else if (v instanceof int[]
+          && (field.equals("Rate") || field.equals("Hrv") || field.equals("Oxygen")))
+        last(
+            result,
+            field.equals("Rate") ? "heartRate" : field.equals("Oxygen") ? "oxygen" : "hrv",
+            (int[]) v,
+            field.equals("Oxygen") ? 100 : 254);
+      else if (v instanceof String || v instanceof Enum<?>)
+        result.putString(key, v instanceof Enum<?> ? ((Enum<?>) v).name() : (String) v);
+      else if (v != null && v.getClass().getName().startsWith("com.veepoo.protocol.model."))
+        result.putMap(key, snapshot(v, depth + 1));
+    }
+    return result;
+  }
+
+  private static WritableMap numbers(String key, double value) {
+    WritableMap m = Arguments.createMap();
+    m.putDouble(key, value);
+    return m;
+  }
+
+  private static void positive(WritableMap m, String key, double n, double max) {
+    if (Double.isFinite(n) && n > 0 && n <= max) m.putDouble(key, n);
+  }
+
+  private static void last(WritableMap m, String key, int[] values, int max) {
+    if (values == null) return;
+    for (int i = values.length - 1; i >= 0; i--)
+      if (values[i] > 0 && values[i] <= max) {
+        m.putInt(key, values[i]);
+        return;
+      }
+  }
+
+  private static void add(List<WritableMap> list, String kind, TimeData time, WritableMap values) {
+    if (list.size() >= 2500) return;
+    WritableMap m = Arguments.createMap();
+    m.putString("kind", kind);
+    m.putMap("values", values);
+    if (time != null) {
+      m.putString("date", time.getDateForDb());
+      m.putString("clock", time.getClock());
+    }
+    list.add(m);
+  }
+
+  private static WritableArray records(String kind, List<?> values) {
+    WritableArray a = Arguments.createArray();
+    if (values == null) return a;
+    for (Object value : values.subList(0, Math.min(2500, values.size()))) {
+      WritableMap m = snapshot(value);
+      m.putString("kind", kind);
+      a.pushMap(m);
+    }
+    return a;
+  }
+
+  private static WritableArray array(List<WritableMap> values) {
+    WritableArray a = Arguments.createArray();
+    for (WritableMap v : values) a.pushMap(v);
+    return a;
+  }
+}

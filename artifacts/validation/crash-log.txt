@@ -1,0 +1,1 @@
+No crash records were returned by adb logcat -d -b crash after startup, navigation, theme switching, and scanning.

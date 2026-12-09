@@ -1,0 +1,3 @@
+PASS: Open workouts opens a separate page
+PASS: Open settings opens a separate page
+PASS: Open safety opens a separate page

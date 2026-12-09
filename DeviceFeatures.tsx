@@ -1,0 +1,2118 @@
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Animated,
+  AppState,
+  NativeEventEmitter,
+  NativeModules,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import type { Palette } from './theme';
+import { installedAppVersion } from './appVersion';
+import WorkoutsScreen from './WorkoutsScreen';
+import EcgScreen from './EcgScreen';
+import { useEcg } from './useEcg';
+import { useWorkouts } from './useWorkouts';
+import {
+  savedHeartPoints,
+  type HeartPoint,
+  type AutomaticHeartState,
+} from './heartHistory';
+import type { WorkoutSummary } from './workouts';
+import type { SavedDeviceSettings } from './savedSettings';
+import WheelPicker from './WheelPicker';
+import ResultModal, { type SaveFeedback } from './ResultModal';
+import { FitnessTile, tilePalette } from './UiGraphics';
+import {
+  asRecords,
+  clock,
+  friendly,
+  measurements,
+  latestMetricReading,
+  parseClock,
+  readings,
+  recordTime,
+  type Capabilities,
+  type DeviceAPI,
+  type DeviceRecord,
+  type HistoryMetricKind,
+} from './health';
+type Props = {
+  onOpenEcg?: () => void;
+  onCancelReady?: (cancel?: () => Promise<void>) => void;
+  heartContent?: React.ReactNode;
+  heartHistoryContent?: React.ReactNode;
+  sleepContent?: React.ReactNode;
+  connected: boolean;
+  disabled: boolean;
+  colors: Palette;
+  run: (action: () => Promise<void>) => Promise<void>;
+  runQuiet?: (action: () => Promise<void>) => Promise<void>;
+  onRefreshReady?: (
+    refresh?: (scope?: 'overview' | 'page') => Promise<void>,
+  ) => void;
+  page?: FeaturePage | 'Home' | 'Band';
+  savedSettings?: SavedDeviceSettings;
+  settingsKey?: string;
+  onSettingsChanged?: () => void;
+  onCapabilitiesChange?: (caps: Capabilities) => void;
+  onReadingsChange?: (records: Record<string, DeviceRecord>) => void;
+  onMeasuringChange?: (kind: string) => void;
+  onGoalsSaved?: (goals: { steps: number; sleep: number }) => void;
+  onAutomaticHeartChange?: (state: AutomaticHeartState) => void;
+  onWorkoutChange?: (summary?: WorkoutSummary) => void;
+  onWorkoutScreenChange?: (key: string) => void;
+  onWorkoutBackChange?: (back?: () => void) => void;
+};
+export type FeaturePage =
+  | 'Health'
+  | 'Workouts'
+  | 'Settings'
+  | 'Safety'
+  | 'Heart monitoring'
+  | 'Sleep'
+  | 'Activity'
+  | 'Heart rate'
+  | 'ECG';
+const api: DeviceAPI = NativeModules.Band;
+const tabs = ['Health', 'Workouts', 'Settings', 'Safety'] as const;
+const savedActions: Record<string, string> = {
+  profile: 'Profile and goals',
+  setAuto: 'Automatic monitoring',
+  setCustomAuto: 'Band sensor auto-detect',
+  setSpo2Auto: 'Blood oxygen auto-detect',
+  setReminder: 'Reminder',
+  setHeartAlert: 'Heart-rate alerts',
+  setWomen: 'Cycle settings',
+  safety: 'Safety mode',
+  setSOSContact: 'SOS contact',
+};
+export default function DeviceFeatures({
+  connected,
+  disabled,
+  colors,
+  heartContent,
+  onOpenEcg,
+  onCancelReady,
+  heartHistoryContent,
+  sleepContent,
+  run,
+  runQuiet = run,
+  onRefreshReady,
+  page,
+  savedSettings,
+  settingsKey,
+  onSettingsChanged,
+  onCapabilitiesChange,
+  onReadingsChange,
+  onMeasuringChange,
+  onGoalsSaved,
+  onAutomaticHeartChange,
+  onWorkoutChange,
+  onWorkoutScreenChange,
+  onWorkoutBackChange,
+}: Props) {
+  const s = useMemo(() => styles(colors), [colors]);
+  const [selectedTab, setTab] = useState<FeaturePage>('Health');
+  const tab = page ?? selectedTab;
+  const [caps, setCaps] = useState<Capabilities>({});
+  const [capError, setCapError] = useState('');
+  useEffect(() => {
+    onCapabilitiesChange?.(caps);
+  }, [caps, onCapabilitiesChange]);
+  const [results, setResults] = useState<Record<string, DeviceRecord>>(
+    () => savedSettings?.readings ?? {},
+  );
+  const [periodicInterval, setPeriodicInterval] = useState<number>(
+    () => savedSettings?.periodicInterval ?? 0,
+  );
+  const [periodicSweep, setPeriodicSweep] = useState('');
+  const [lastSweepAt, setLastSweepAt] = useState<number>();
+  const [metricErrors, setMetricErrors] = useState<Record<string, string>>({});
+  const [measuring, setMeasuring] = useState('');
+  const [progress, setProgress] = useState(0);
+  const [auto, setAuto] = useState<DeviceRecord[]>();
+  const [customAuto, setCustomAuto] = useState<DeviceRecord>();
+  const [spo2Auto, setSpo2Auto] = useState<DeviceRecord>();
+  const [heartPoints, setHeartPoints] = useState<HeartPoint[]>([]);
+  const [heartSyncedAt, setHeartSyncedAt] = useState<number>();
+  const [heartSyncing, setHeartSyncing] = useState(false);
+  const [heartError, setHeartError] = useState('');
+  const automaticHeart = useMemo<AutomaticHeartState>(
+    () => ({
+      points: heartPoints,
+      syncedAt: heartSyncedAt,
+      syncing: heartSyncing,
+      error: heartError,
+      monitoring: auto?.find(setting =>
+        /^(PULSE_RATE|HEART_RATE|HEART)$/.test(String(setting.funType)),
+      ),
+    }),
+    [auto, heartPoints, heartSyncedAt, heartSyncing, heartError],
+  );
+  useEffect(() => {
+    onAutomaticHeartChange?.(automaticHeart);
+  }, [onAutomaticHeartChange, automaticHeart]);
+  const [reminders, setReminders] = useState<DeviceRecord[]>();
+  const [alert, setAlert] = useState<DeviceRecord>();
+  const [cycle, setCycle] = useState<DeviceRecord>();
+  const [contacts, setContacts] = useState<DeviceRecord[]>();
+  const [events, setEvents] = useState<DeviceRecord[]>([]);
+  const [location, setLocation] = useState<DeviceRecord>();
+  const [safety, setSafety] = useState<boolean>();
+  const [notice, setNotice] = useState('');
+  const [feedback, setFeedback] = useState<SaveFeedback>();
+  useEffect(() => {
+    setFeedback(undefined);
+  }, [page, selectedTab]);
+  const savedCache = useRef(savedSettings);
+  savedCache.current = savedSettings;
+  const persistReadings = useCallback(
+    (
+      updater: (
+        previous: Record<string, DeviceRecord>,
+      ) => Record<string, DeviceRecord>,
+    ) => {
+      setResults(previous => {
+        const next = updater(previous);
+        if (next !== previous) onSettingsChanged?.();
+        return next;
+      });
+    },
+    [onSettingsChanged],
+  );
+  useEffect(() => {
+    if (!connected && savedSettings?.capabilities)
+      setCaps(savedSettings.capabilities);
+    setAuto(savedSettings?.monitoring);
+    setCustomAuto(savedSettings?.customAuto);
+    setSpo2Auto(savedSettings?.spo2Auto);
+    setReminders(savedSettings?.reminders);
+    setAlert(savedSettings?.heartAlert);
+    setCycle(savedSettings?.cycle);
+    setContacts(savedSettings?.contacts);
+    setSafety(savedSettings?.safety);
+    if (savedSettings?.readings)
+      setResults(previous => ({ ...savedSettings.readings, ...previous }));
+    if (typeof savedSettings?.periodicInterval === 'number')
+      setPeriodicInterval(savedSettings.periodicInterval);
+  }, [savedSettings, connected]);
+  const epoch = useRef(0);
+  const allowed = (key: string) => connected && caps[key] === true;
+  const locked = !connected || disabled;
+  const workouts = useWorkouts({
+    connected,
+    disabled,
+    caps,
+    run,
+    runQuiet,
+  });
+  const ecg = useEcg({
+    connected,
+    supported: caps.ecg === true,
+    blocked: disabled || !!measuring || workouts.active,
+    run,
+  });
+  const cancelCurrent = useRef<() => Promise<void>>(async () => {});
+  cancelCurrent.current = ecg.active ? ecg.cancel : cancel;
+  useEffect(() => {
+    onCancelReady?.(() => cancelCurrent.current());
+    return () => onCancelReady?.(undefined);
+  }, [onCancelReady]);
+  useEffect(() => {
+    onWorkoutChange?.(workouts.summary);
+  }, [onWorkoutChange, workouts.summary]);
+  useEffect(() => {
+    onWorkoutScreenChange?.(
+      workouts.record
+        ? 'record:' +
+            String(workouts.record.recordedAt ?? workouts.record.date ?? '')
+        : workouts.selected ?? 'browse',
+    );
+  }, [onWorkoutScreenChange, workouts.selected, workouts.record]);
+  useEffect(() => {
+    onWorkoutBackChange?.(
+      workouts.selected || workouts.record ? workouts.browse : undefined,
+    );
+    return () => onWorkoutBackChange?.(undefined);
+  }, [
+    onWorkoutBackChange,
+    workouts.browse,
+    workouts.selected,
+    workouts.record,
+  ]);
+  useEffect(() => {
+    onReadingsChange?.(results);
+  }, [results, onReadingsChange]);
+  useEffect(() => {
+    onMeasuringChange?.(ecg.recording ? 'ecg' : measuring);
+  }, [measuring, ecg.recording, onMeasuringChange]);
+  useEffect(() => {
+    const session = ++epoch.current;
+    setCaps(savedCache.current?.capabilities ?? {});
+    setCapError('');
+    setResults(savedCache.current?.readings ?? {});
+    setMetricErrors({});
+    setMeasuring('');
+    setAuto(savedCache.current?.monitoring);
+    setHeartPoints([]);
+    setHeartSyncedAt(undefined);
+    setHeartSyncing(false);
+    setHeartError('');
+    setReminders(savedCache.current?.reminders);
+    setAlert(savedCache.current?.heartAlert);
+    setCycle(savedCache.current?.cycle);
+    setContacts(savedCache.current?.contacts);
+    setEvents([]);
+    setLocation(undefined);
+    setSafety(savedCache.current?.safety);
+    setNotice('');
+    setFeedback(undefined);
+    if (connected && api?.getFeatures) {
+      api
+        .getFeatures()
+        .then(value => {
+          if (epoch.current === session) setCaps(value);
+        })
+        .catch(e => {
+          if (epoch.current === session) setCapError(String(e.message ?? e));
+        });
+    }
+    return () => {
+      epoch.current = session + 1;
+    };
+  }, [connected]);
+  useEffect(() => {
+    if (!api) return;
+    const subscription = new NativeEventEmitter(NativeModules.Band).addListener(
+      'BandEvent',
+      payload => {
+        const event = payload as {
+          type: string;
+          kind: string;
+          progress: number;
+          data: DeviceRecord;
+        };
+        if (event.type === 'featureProgress' && connected)
+          setProgress(event.progress);
+        if (event.type !== 'deviceFeature' || !connected) return;
+        if (event.kind === 'location') setLocation(event.data);
+        if (event.kind === 'sos')
+          setNotice(
+            'SOS event received from band. PulseBand does not place emergency calls or upload location.',
+          );
+        if (event.kind === 'safetyEvent')
+          setEvents(previous => [event.data, ...previous].slice(0, 100));
+        if (
+          event.kind === 'safety' &&
+          (event.data.value === 'true' || event.data.value === 'false')
+        )
+          setSafety(event.data.value === 'true');
+      },
+    );
+    return () => subscription.remove();
+  }, [connected]);
+  async function command(
+    action: string,
+    options: DeviceRecord = {},
+    receive?: (value: unknown) => void,
+  ) {
+    const session = epoch.current;
+    await run(async () => {
+      try {
+        const value = await api.deviceCommand(action, options);
+        if (session !== epoch.current) return;
+        receive?.(value);
+        if (savedActions[action]) {
+          onSettingsChanged?.();
+          showSaved(action, options);
+        }
+      } catch (e) {
+        if (!savedActions[action]) throw e;
+        if (session === epoch.current)
+          setFeedback({
+            success: false,
+            title: 'Couldn’t save settings',
+            message: e instanceof Error ? e.message : String(e),
+          });
+      }
+    });
+  }
+  async function saveAndRead(
+    action: string,
+    options: DeviceRecord,
+    read: string,
+    receive: (value: DeviceRecord[]) => void,
+  ) {
+    const session = epoch.current;
+    await run(async () => {
+      let saved = false;
+      try {
+        await api.deviceCommand(action, options);
+        saved = true;
+        onSettingsChanged?.();
+        if (session !== epoch.current) return;
+        const value = await api.deviceCommand(read, {});
+        if (session !== epoch.current) return;
+        receive(asRecords(value));
+        onSettingsChanged?.();
+        showSaved(action, options);
+      } catch (e) {
+        if (session === epoch.current)
+          setFeedback({
+            success: false,
+            title: saved
+              ? 'Saved, but refresh failed'
+              : 'Couldn’t save settings',
+            message: saved
+              ? 'The band accepted your change, but its updated settings could not be read. Pull down to verify the settings.'
+              : e instanceof Error
+              ? e.message
+              : String(e),
+          });
+      }
+    });
+  }
+  function showSaved(action: string, options: DeviceRecord) {
+    setFeedback({
+      success: true,
+      title:
+        action === 'profile'
+          ? 'Goals updated'
+          : `${savedActions[action]} saved`,
+      message:
+        action === 'profile'
+          ? 'Your band confirmed your profile and daily goals. Your Home rings will use these targets.'
+          : 'Your band confirmed the change. You’re all set.',
+      details:
+        action === 'profile'
+          ? [
+              {
+                label: 'Daily steps',
+                value: Number(options.steps).toLocaleString(),
+              },
+              {
+                label: 'Sleep goal',
+                value: `${String(
+                  Math.floor(Number(options.sleep) / 60),
+                ).padStart(2, '0')}:${String(
+                  Number(options.sleep) % 60,
+                ).padStart(2, '0')}`,
+              },
+              {
+                label: 'Height',
+                value: `${options.height} cm`,
+              },
+              {
+                label: 'Weight',
+                value: `${options.weight} kg`,
+              },
+            ]
+          : undefined,
+    });
+  }
+  function measure(kind: string) {
+    const session = epoch.current;
+    return run(async () => {
+      setMeasuring(kind);
+      setProgress(0);
+      setResults(previous => {
+        const next = {
+          ...previous,
+        };
+        delete next[kind];
+        return next;
+      });
+      try {
+        const value = await api.deviceCommand('measure', {
+          kind,
+        });
+        if (session === epoch.current && value && typeof value === 'object')
+          persistReadings(previous => ({
+            ...previous,
+            [kind]: value as DeviceRecord,
+          }));
+      } finally {
+        if (session === epoch.current) setMeasuring('');
+      }
+    });
+  }
+  async function cancel() {
+    try {
+      await api.cancelDeviceMeasurement();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    }
+  }
+  const button = (label: string, action: () => unknown, enabled = true) => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{
+        disabled:
+          locked ||
+          ecg.active ||
+          !enabled ||
+          (workouts.active && (tab === 'Health' || tab === 'Heart rate')),
+      }}
+      disabled={
+        locked ||
+        ecg.active ||
+        !enabled ||
+        (workouts.active && (tab === 'Health' || tab === 'Heart rate'))
+      }
+      onPress={action}
+      style={({ pressed }) => [
+        s.button,
+        (locked || !enabled || pressed) && s.dim,
+      ]}
+    >
+      <Text style={s.buttonText}>{label}</Text>
+    </Pressable>
+  );
+  const resultRows = (record: DeviceRecord) =>
+    readings(record).map(row => (
+      <View key={row.label} style={s.row}>
+        <Text style={s.muted}>{row.label}</Text>
+        <Text style={s.value}>{row.value}</Text>
+      </View>
+    ));
+  const loadedPages = useRef(new Set<string>());
+  const lastHistorySync = useRef(0);
+  const automaticHistoryFailed = useRef(false);
+  useEffect(() => {
+    loadedPages.current.clear();
+    lastHistorySync.current = 0;
+  }, [connected]);
+  const refreshStoredRef = useRef<
+    (scope?: 'overview' | 'page', navigation?: boolean) => Promise<void>
+  >(async () => {});
+  refreshStoredRef.current = async (scope = 'page', navigation = false) => {
+    if (scope === 'page' && (tab === 'Sleep' || tab === 'Activity')) return;
+    if (scope === 'page' && tab === 'ECG') {
+      if (ecg.active) return;
+      const token = epoch.current;
+      await runQuiet(async () => {
+        const available = await api.getFeatures();
+        if (token === epoch.current) setCaps(available);
+      });
+      return;
+    }
+    if (scope === 'page' && tab === 'Workouts') {
+      await workouts.refresh();
+      return;
+    }
+    if (measuring || workouts.active || ecg.active) return;
+    await runQuiet(async () => {
+      const session = epoch.current;
+      const available = Object.keys(caps).length
+        ? caps
+        : await api.getFeatures();
+      if (session !== epoch.current) return;
+      if (
+        navigation &&
+        (tab === 'Health' || tab === 'Heart rate') &&
+        lastHistorySync.current > 0 &&
+        Date.now() - lastHistorySync.current < 60000
+      )
+        return;
+      if (!Object.keys(caps).length) setCaps(available);
+      try {
+        if (available.autoMonitoring === true) {
+          const settings = await api.deviceCommand('readAuto', {});
+          if (session !== epoch.current) return;
+          setAuto(asRecords(settings));
+        }
+        if (scope === 'page' && tab === 'Heart monitoring') {
+          if (available.heartAlert === true) {
+            const value = await api.deviceCommand('readHeartAlert', {});
+            if (session !== epoch.current) return;
+            setAlert(value as DeviceRecord);
+          }
+          return;
+        }
+        if (scope === 'page' && tab === 'Settings') {
+          for (const [cap, action, receive] of [
+            [
+              'reminders',
+              'readReminders',
+              (value: unknown) => setReminders(asRecords(value)),
+            ],
+            [
+              'heartAlert',
+              'readHeartAlert',
+              (value: unknown) => setAlert(value as DeviceRecord),
+            ],
+            [
+              'women',
+              'readWomen',
+              (value: unknown) => setCycle((value as DeviceRecord) ?? {}),
+            ],
+          ] as const) {
+            if (available[cap] !== true) continue;
+            const value = await api.deviceCommand(action, {});
+            if (session !== epoch.current) return;
+            receive(value);
+          }
+          for (const [action, receive] of [
+            ['readCustomAuto', (v: unknown) => setCustomAuto(v as DeviceRecord)],
+            ['readSpo2Auto', (v: unknown) => setSpo2Auto(v as DeviceRecord)],
+          ] as const) {
+            try {
+              const value = await api.deviceCommand(action, {});
+              if (session !== epoch.current) return;
+              if (value && typeof value === 'object') receive(value);
+            } catch {
+              // Firmware may not expose this optional auto-detect group.
+            }
+          }
+          return;
+        }
+        if (scope === 'page' && tab === 'Safety') {
+          if (available.contacts === true) {
+            const value = await api.deviceCommand('readContacts', {});
+            if (session === epoch.current) setContacts(asRecords(value));
+          }
+          if (session !== epoch.current) return;
+          if (available.events === true) {
+            const value = await api.deviceCommand('events', {});
+            if (session === epoch.current) setEvents(asRecords(value));
+          }
+          return;
+        }
+        if (
+          (scope === 'overview' || navigation) &&
+          automaticHistoryFailed.current
+        )
+          return;
+        setHeartSyncing(true);
+        try {
+          // One transfer supplies pulse, temperature and HRV. Separate SDK history
+          // reads can stall each other and keep every measurement queued behind them.
+          const records = await api.deviceCommand('heartHistory', {});
+          if (session !== epoch.current) return;
+          setHeartPoints(savedHeartPoints(asRecords(records)));
+          setHeartSyncedAt(Date.now());
+          lastHistorySync.current = Date.now();
+          automaticHistoryFailed.current = false;
+          setHeartError('');
+          for (const kind of [
+            'temperature',
+            'hrv',
+            'oxygen',
+            'bloodPressure',
+            'stress',
+            'glucose',
+            'bloodComponents',
+          ] as const satisfies readonly HistoryMetricKind[]) {
+            const latest = latestMetricReading(records, kind);
+            if (latest)
+              persistReadings(previous =>
+                Number(previous[kind]?.recordedAt ?? 0) >
+                Number(latest.recordedAt)
+                  ? previous
+                  : { ...previous, [kind]: latest },
+              );
+            setMetricErrors(previous => ({ ...previous, [kind]: '' }));
+          }
+          if (tab === 'Health') {
+            try {
+              const daily = await api.deviceCommand('dailyHistory', {});
+              if (session === epoch.current && Array.isArray(daily)) {
+                for (const kind of [
+                  'temperature',
+                  'hrv',
+                  'oxygen',
+                  'bloodPressure',
+                  'stress',
+                  'glucose',
+                  'bloodComponents',
+                ] as const satisfies readonly HistoryMetricKind[]) {
+                  const latest = latestMetricReading(daily, kind);
+                  if (latest)
+                    persistReadings(previous =>
+                      Number(previous[kind]?.recordedAt ?? 0) >
+                      Number(latest.recordedAt)
+                        ? previous
+                        : { ...previous, [kind]: latest },
+                    );
+                }
+              }
+            } catch {
+              // Keep heartHistory results if dailyHistory is unsupported on this band.
+            }
+          }
+        } catch (e) {
+          automaticHistoryFailed.current = true;
+          if (session !== epoch.current) return;
+          setHeartError(e instanceof Error ? e.message : String(e));
+        } finally {
+          if (session === epoch.current) setHeartSyncing(false);
+        }
+      } catch (e) {
+        if (session === epoch.current)
+          setHeartError(e instanceof Error ? e.message : String(e));
+      }
+    });
+  };
+  const runPeriodicSweepRef = useRef<() => Promise<void>>(async () => {});
+  runPeriodicSweepRef.current = async () => {
+    if (!connected || measuring || workouts.active || ecg.active || periodicSweep)
+      return;
+    const targets = measurements.filter(item => allowed(item.capability));
+    if (!targets.length) return;
+    const session = epoch.current;
+    await runQuiet(async () => {
+      try {
+        for (const item of targets) {
+          if (session !== epoch.current || !connected) break;
+          setPeriodicSweep(item.title);
+          try {
+            const value = await api.deviceCommand('measure', {
+              kind: item.key,
+            });
+            if (
+              session === epoch.current &&
+              value &&
+              typeof value === 'object'
+            ) {
+              persistReadings(previous => ({
+                ...previous,
+                [item.key]: value as DeviceRecord,
+              }));
+              setMetricErrors(previous => ({ ...previous, [item.key]: '' }));
+            }
+          } catch (e) {
+            if (session === epoch.current)
+              setMetricErrors(previous => ({
+                ...previous,
+                [item.key]: e instanceof Error ? e.message : String(e),
+              }));
+          }
+        }
+        if (session === epoch.current) setLastSweepAt(Date.now());
+      } finally {
+        if (session === epoch.current) setPeriodicSweep('');
+      }
+    });
+  };
+  useEffect(() => {
+    if (!connected || periodicInterval <= 0) return;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active')
+        runPeriodicSweepRef.current().catch(() => {});
+    }, periodicInterval * 60_000);
+    return () => clearInterval(timer);
+  }, [connected, periodicInterval]);
+  const setSchedule = (minutes: number) => {
+    setPeriodicInterval(minutes);
+  };
+  const refreshStored = useCallback(
+    (scope?: 'overview' | 'page', navigation = false) =>
+      refreshStoredRef.current(scope, navigation),
+    [],
+  );
+  useEffect(() => {
+    onRefreshReady?.(refreshStored);
+    return () => onRefreshReady?.(undefined);
+  }, [onRefreshReady, refreshStored]);
+  useEffect(() => {
+    if (
+      !connected ||
+      !Object.keys(caps).length ||
+      ![
+        'Health',
+        'Heart rate',
+        'Settings',
+        'Safety',
+        'Workouts',
+        'Heart monitoring',
+      ].includes(tab) ||
+      loadedPages.current.has(tab)
+    )
+      return;
+    loadedPages.current.add(tab);
+    refreshStored('page', true).catch(() => {});
+  }, [connected, caps, tab, refreshStored]);
+
+  // Stay mounted across pages so in-flight operations and received records survive navigation.
+  if (
+    page === 'Home' ||
+    page === 'Band' ||
+    page === 'Sleep' ||
+    page === 'Activity'
+  )
+    return null;
+  const renderMeasurement = (item: (typeof measurements)[number]) => {
+    const tone = tilePalette(item.key, colors);
+    return (
+      <View
+        key={item.key}
+        testID={`health-metric-${item.key}`}
+        style={s.metricSection}
+      >
+        <View style={s.row}>
+          <Text style={s.title}>{item.title}</Text>
+          <View style={[s.metricDot, { backgroundColor: tone.accent }]} />
+        </View>
+        {item.key === 'hrv' && (
+          <Text style={s.caption}>
+            Variation between heartbeats, measured in milliseconds.
+          </Text>
+        )}
+        {results[item.key] ? (
+          <>
+            {resultRows(results[item.key])}
+            <Text style={s.caption}>
+              {results[item.key].source === 'recorded'
+                ? 'Recorded'
+                : 'Measured'}{' '}
+              {new Date(
+                Number(results[item.key].recordedAt),
+              ).toLocaleTimeString()}
+            </Text>
+          </>
+        ) : (
+          <Text style={s.value}>—</Text>
+        )}
+        {!!metricErrors[item.key] && (
+          <Text style={s.note}>{metricErrors[item.key]}</Text>
+        )}
+        {measuring === item.key ? (
+          <>
+            <Text accessibilityLiveRegion="polite" style={s.note}>
+              Measuring… {progress}%
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={cancel}
+              style={s.button}
+            >
+              <Text style={s.buttonText}>
+                Stop {item.title.toLowerCase()} measurement
+              </Text>
+            </Pressable>
+          </>
+        ) : !connected || allowed(item.capability) ? (
+          <>
+            {button(
+              `Measure ${
+                item.key === 'hrv' ? 'HRV' : item.title.toLowerCase()
+              }`,
+              () => measure(item.key),
+              allowed(item.capability),
+            )}
+            {!connected && (
+              <Text style={s.caption}>
+                Connect your band to take a reading.
+              </Text>
+            )}
+          </>
+        ) : (
+          <Text style={s.caption}>
+            This band records readings automatically. Pull down to load its
+            latest saved reading.
+          </Text>
+        )}
+      </View>
+    );
+  };
+  return (
+    <View style={s.section}>
+      <ResultModal
+        feedback={feedback}
+        colors={colors}
+        close={() => setFeedback(undefined)}
+      />
+      {!page && <Text style={s.heading}>Explore your band</Text>}
+      {!!capError && <Text style={s.note}>{capError}</Text>}
+      {!page && (
+        <View style={s.tabs}>
+          {tabs.map(title => (
+            <Pressable
+              key={title}
+              accessibilityRole="tab"
+              accessibilityState={{
+                selected: tab === title,
+              }}
+              onPress={() => setTab(title)}
+              style={[s.tab, tab === title && s.selected]}
+            >
+              <Text style={s.buttonText}>{title}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {!!notice && (
+        <View accessibilityRole="alert" style={s.card}>
+          <Text style={s.note}>{notice}</Text>
+          <Pressable accessibilityRole="button" onPress={() => setNotice('')}>
+            <Text style={s.buttonText}>Dismiss notice</Text>
+          </Pressable>
+        </View>
+      )}
+
+      {(tab === 'Health' || tab === 'Heart rate') && (
+        <>
+          {tab === 'Health' && (
+            <FitnessTile
+              kind="periodic"
+              colors={colors}
+              index={0}
+              style={s.card}
+              testID="periodic-monitoring-card"
+            >
+              <View style={s.row}>
+                <Text style={s.title}>Periodic monitoring</Text>
+                <Text style={s.note}>
+                  {periodicSweep
+                    ? `Checking ${periodicSweep}…`
+                    : periodicInterval > 0
+                    ? `Every ${periodicInterval} min`
+                    : 'Off'}
+                </Text>
+              </View>
+              <Text style={s.caption}>
+                Runs supported band checks sequentially while connected and open,
+                and saves each reading so Health keeps your latest data.
+              </Text>
+              <View style={s.tabs}>
+                {[
+                  { label: 'Off', minutes: 0 },
+                  { label: '15 min', minutes: 15 },
+                  { label: '30 min', minutes: 30 },
+                  { label: '60 min', minutes: 60 },
+                ].map(option => (
+                  <Pressable
+                    key={option.minutes}
+                    accessibilityRole="button"
+                    accessibilityState={{
+                      selected: periodicInterval === option.minutes,
+                    }}
+                    onPress={() => setSchedule(option.minutes)}
+                    style={[
+                      s.tab,
+                      periodicInterval === option.minutes && s.selected,
+                    ]}
+                  >
+                    <Text style={s.buttonText}>{option.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {lastSweepAt !== undefined && (
+                <Text style={s.caption}>
+                  Last full check: {new Date(lastSweepAt).toLocaleTimeString()}
+                </Text>
+              )}
+              {button(
+                periodicSweep
+                  ? `Checking ${periodicSweep.toLowerCase()}…`
+                  : 'Run all checks now',
+                () => runPeriodicSweepRef.current(),
+                connected &&
+                  !periodicSweep &&
+                  measurements.some(item => allowed(item.capability)),
+              )}
+            </FitnessTile>
+          )}
+          {[
+            {
+              id: 'heart',
+              title: 'Heart & circulation',
+              keys: ['hrv', 'bloodPressure', 'oxygen'],
+              content: heartContent,
+            },
+            {
+              id: 'recovery',
+              title: 'Rest & recovery',
+              keys: ['stress'],
+              content: sleepContent,
+            },
+            {
+              id: 'body',
+              title: 'Body',
+              keys: ['temperature', 'bodyComposition'],
+              content: undefined,
+            },
+            {
+              id: 'blood',
+              title: 'Blood markers',
+              keys: ['glucose', 'bloodComponents'],
+              content: undefined,
+            },
+          ].map(group => {
+            if (tab === 'Heart rate' && group.id !== 'heart') return null;
+            const items = group.keys.flatMap(key =>
+              measurements.filter(
+                item =>
+                  item.key === key &&
+                  (allowed(item.capability) ||
+                    ('history' in item && allowed(item.history)) ||
+                    (!connected &&
+                      ['temperature', 'hrv', 'bloodPressure'].includes(
+                        item.key,
+                      ))),
+              ),
+            );
+            if (!group.content && !items.length) return null;
+            return (
+              <View
+                key={group.id}
+                testID={'health-group-' + group.id}
+                style={s.card}
+              >
+                <Text accessibilityRole="header" style={s.heading}>
+                  {group.title}
+                </Text>
+                {group.content}
+                {items.map(renderMeasurement)}
+                {group.id === 'heart' && onOpenEcg && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Open ECG"
+                    onPress={onOpenEcg}
+                    style={[s.row, s.ecgLink]}
+                  >
+                    <View style={s.section}>
+                      <Text style={s.title}>ECG</Text>
+                      <Text style={s.caption}>Electrical heart recording</Text>
+                    </View>
+                    <Text style={s.buttonText}>{'Open \u203a'}</Text>
+                  </Pressable>
+                )}
+                {group.id === 'heart' && heartHistoryContent}
+              </View>
+            );
+          })}
+        </>
+      )}
+
+      {tab === 'ECG' && (
+        <EcgScreen
+          colors={colors}
+          connected={connected}
+          supported={caps.ecg === true}
+          multiLead={caps.ecgMultiLead === true}
+          checking={connected && !Object.keys(caps).length}
+          blocked={disabled || !!measuring || workouts.active}
+          state={ecg.state}
+          start={ecg.start}
+          cancel={ecg.cancel}
+        />
+      )}
+
+      {tab === 'Heart monitoring' && (
+        <>
+          <View style={s.card}>
+            <Text style={s.title}>Automatic heart-rate monitoring</Text>
+            <Text style={s.muted}>
+              Choose whether your band records your pulse automatically and how
+              often it takes a reading.
+            </Text>
+            {auto
+              ?.filter(item =>
+                /^(PULSE_RATE|HEART_RATE|HEART)$/.test(String(item.funType)),
+              )
+              .map(item => (
+                <Monitoring
+                  key={String(item.funType)}
+                  item={item}
+                  colors={colors}
+                  disabled={locked}
+                  save={options =>
+                    saveAndRead('setAuto', options, 'readAuto', setAuto)
+                  }
+                />
+              ))}
+            {!connected && (
+              <Text style={s.caption}>
+                Connect your band to load and change heart-rate monitoring.
+              </Text>
+            )}
+            {connected &&
+              !auto &&
+              !heartError &&
+              caps.autoMonitoring === true && (
+                <Text style={s.caption}>
+                  Loading heart-rate monitoring settings...
+                </Text>
+              )}
+            {!!heartError && (
+              <Text accessibilityRole="alert" style={s.note}>
+                {heartError} Pull down to try again.
+              </Text>
+            )}
+            {connected &&
+              Object.keys(caps).length > 0 &&
+              caps.autoMonitoring !== true && (
+                <Text style={s.caption}>
+                  This band does not support configurable automatic heart-rate
+                  monitoring.
+                </Text>
+              )}
+            {connected &&
+              auto &&
+              !auto.some(item =>
+                /^(PULSE_RATE|HEART_RATE|HEART)$/.test(String(item.funType)),
+              ) && (
+                <Text style={s.caption}>
+                  Your band has not returned configurable heart-rate monitoring.
+                  Pull down to try again.
+                </Text>
+              )}
+          </View>
+          {(allowed('heartAlert') || (!connected && !!alert)) && (
+            <View style={s.card}>
+              <Text style={s.title}>Heart-rate alerts</Text>
+              {alert && (
+                <HeartAlert
+                  item={alert}
+                  colors={colors}
+                  disabled={locked}
+                  save={options =>
+                    command('setHeartAlert', options, value => {
+                      if (value) setAlert(value as DeviceRecord);
+                    })
+                  }
+                />
+              )}
+            </View>
+          )}
+        </>
+      )}
+
+      {tab === 'Workouts' && (
+        <WorkoutsScreen
+          controller={workouts}
+          colors={colors}
+          disabled={disabled || ecg.active}
+          connected={connected}
+        />
+      )}
+
+      {tab === 'Settings' && (
+        <>
+          <View style={s.card}>
+            <Text style={s.title}>Profile & goals</Text>
+            <Text style={s.muted}>
+              Your height, weight, age, and sex are used by the band for
+              activity estimates. Save your own details to update the band.
+            </Text>
+            <Profile
+              key={settingsKey || 'profile'}
+              item={savedSettings?.profile ?? {}}
+              colors={colors}
+              disabled={locked}
+              save={options =>
+                command('profile', options, () => {
+                  onGoalsSaved?.({
+                    steps: Number(options.steps),
+                    sleep: Number(options.sleep),
+                  });
+                })
+              }
+            />
+          </View>
+          {(allowed('autoMonitoring') || (!connected && !!auto?.length)) && (
+            <View style={s.card}>
+              <Text style={s.title}>Automatic monitoring</Text>
+
+              {auto?.length === 0 && (
+                <Text style={s.muted}>
+                  No configurable monitoring settings returned.
+                </Text>
+              )}
+              {auto?.map(item => (
+                <Monitoring
+                  key={String(item.funType)}
+                  item={item}
+                  disabled={locked}
+                  colors={colors}
+                  save={options =>
+                    saveAndRead('setAuto', options, 'readAuto', setAuto)
+                  }
+                />
+              ))}
+            </View>
+          )}
+          {(connected || !!customAuto || !!spo2Auto) && (
+            <BandAutoDetect
+              customAuto={customAuto}
+              spo2Auto={spo2Auto}
+              colors={colors}
+              disabled={locked}
+              onToggleCustom={(key, enabled) =>
+                command('setCustomAuto', { [key]: enabled }, value => {
+                  setCustomAuto(previous => {
+                    const next = { ...previous };
+                    if (value && typeof value === 'object') {
+                      for (const [k, v] of Object.entries(
+                        value as DeviceRecord,
+                      )) {
+                        if (
+                          v &&
+                          typeof v === 'object' &&
+                          (v as DeviceRecord).supported === true
+                        ) {
+                          next[k] = v;
+                        }
+                      }
+                    }
+                    next[key] = {
+                      ...((next[key] as DeviceRecord | undefined) ?? {
+                        supported: true,
+                      }),
+                      supported: true,
+                      enabled,
+                    };
+                    return next;
+                  });
+                })
+              }
+              onToggleSpo2={(enabled, schedule) =>
+                command(
+                  'setSpo2Auto',
+                  {
+                    enabled,
+                    startHour: schedule.startHour,
+                    startMinute: schedule.startMinute,
+                    endHour: schedule.endHour,
+                    endMinute: schedule.endMinute,
+                  },
+                  value => {
+                    if (value && typeof value === 'object')
+                      setSpo2Auto(value as DeviceRecord);
+                  },
+                )
+              }
+            />
+          )}
+          {(allowed('reminders') || (!connected && !!reminders?.length)) && (
+            <View style={s.card}>
+              <Text style={s.title}>Reminders</Text>
+
+              {reminders?.length === 0 && (
+                <Text style={s.muted}>No configurable reminders returned.</Text>
+              )}
+              {reminders?.map(item => (
+                <Reminder
+                  key={String(item.remindType)}
+                  item={item}
+                  disabled={locked}
+                  colors={colors}
+                  save={options =>
+                    saveAndRead(
+                      'setReminder',
+                      options,
+                      'readReminders',
+                      setReminders,
+                    )
+                  }
+                />
+              ))}
+            </View>
+          )}
+          {(allowed('heartAlert') || (!connected && !!alert)) && (
+            <View style={s.card}>
+              <Text style={s.title}>Heart-rate alerts</Text>
+
+              {alert && (
+                <HeartAlert
+                  item={alert}
+                  colors={colors}
+                  disabled={locked}
+                  save={options =>
+                    command('setHeartAlert', options, value => {
+                      if (value) setAlert(value as DeviceRecord);
+                    })
+                  }
+                />
+              )}
+            </View>
+          )}
+          {(allowed('women') || (!connected && !!cycle)) && (
+            <View style={s.card}>
+              <Text style={s.title}>Menstrual cycle</Text>
+
+              {cycle && (
+                <Cycle
+                  item={cycle}
+                  colors={colors}
+                  disabled={locked}
+                  save={options => command('setWomen', options)}
+                />
+              )}
+            </View>
+          )}
+          {allowed('findBand') && (
+            <View style={s.card}>
+              <Text style={s.title}>Find your band</Text>
+              {button(
+                'Find band',
+                () =>
+                  command('find', {
+                    enabled: true,
+                  }),
+                allowed('findBand'),
+              )}
+              {button(
+                'Stop finding band',
+                () =>
+                  command('find', {
+                    enabled: false,
+                  }),
+                allowed('findBand'),
+              )}
+            </View>
+          )}
+          <View style={s.card} testID="app-version-card">
+            <Text style={s.title}>About PulseBand</Text>
+            <View style={s.row}>
+              <Text style={s.muted}>App version</Text>
+              <Text style={s.value}>{installedAppVersion(api)}</Text>
+            </View>
+          </View>
+        </>
+      )}
+
+      {tab === 'Safety' && (
+        <>
+          {allowed('safety') && (
+            <View style={s.card}>
+              <Text style={s.title}>GPS & safety</Text>
+              <Text style={s.note}>
+                PulseBand shows band reports while connected. It does not place
+                emergency calls, upload location, or provide a background
+                emergency service. Keep the manufacturer's companion app
+                configured for its emergency features.
+              </Text>
+
+              <Text style={s.muted}>
+                Safety mode:{' '}
+                {safety === undefined
+                  ? 'Not confirmed'
+                  : safety
+                  ? 'Enabled on band'
+                  : 'Disabled on band'}
+              </Text>
+              {button(
+                'Enable band safety mode',
+                () =>
+                  command(
+                    'safety',
+                    {
+                      enabled: true,
+                    },
+                    value =>
+                      setSafety(Boolean((value as DeviceRecord).enabled)),
+                  ),
+                allowed('safety'),
+              )}
+              {button(
+                'Disable band safety mode',
+                () =>
+                  command(
+                    'safety',
+                    {
+                      enabled: false,
+                    },
+                    value =>
+                      setSafety(Boolean((value as DeviceRecord).enabled)),
+                  ),
+                allowed('safety'),
+              )}
+              {button(
+                'Request band location',
+                () =>
+                  command('location', {}, () =>
+                    setNotice(
+                      'Location requested. Waiting for the band to report a fix.',
+                    ),
+                  ),
+                allowed('safety'),
+              )}
+              {location && (
+                <>
+                  <Text style={s.caption}>
+                    {location.state === 'VALID_POSITION'
+                      ? 'Location found'
+                      : 'Waiting for a location fix'}
+                  </Text>
+                  {location.state === 'VALID_POSITION' &&
+                    typeof location.latitude === 'number' &&
+                    typeof location.longitude === 'number' && (
+                      <Text selectable style={s.value}>
+                        {location.latitude.toFixed(6)},{' '}
+                        {location.longitude.toFixed(6)}
+                      </Text>
+                    )}
+                </>
+              )}
+            </View>
+          )}
+          {(allowed('contacts') || (!connected && !!contacts?.length)) && (
+            <View style={s.card}>
+              <Text style={s.title}>Emergency contacts</Text>
+              <Text style={s.muted}>
+                Choose which contacts stored on your band should be an SOS
+                contact.
+              </Text>
+
+              {contacts?.length === 0 && (
+                <Text style={s.caption}>
+                  No contacts on the band. Add them with its companion app
+                  first.
+                </Text>
+              )}
+              {contacts?.map(item => (
+                <View key={String(item.contactID)} style={s.record}>
+                  <Text style={s.title}>{String(item.name ?? 'Contact')}</Text>
+                  <Text style={s.muted}>{String(item.phoneNumber ?? '')}</Text>
+                  <Text style={s.caption}>
+                    {item.settingSOS
+                      ? 'SOS contact enabled'
+                      : 'SOS contact disabled'}
+                  </Text>
+                  {button(
+                    item.settingSOS
+                      ? 'Disable SOS contact'
+                      : 'Enable SOS contact',
+                    () =>
+                      command(
+                        'setSOSContact',
+                        {
+                          id: item.contactID,
+                          enabled: !item.settingSOS,
+                        },
+                        () =>
+                          setNotice(
+                            'Contact setting saved. Pull down to verify.',
+                          ),
+                      ),
+                    allowed('sosContacts') && item.supportSOS === true,
+                  )}
+                </View>
+              ))}
+            </View>
+          )}
+          {allowed('events') && (
+            <View style={s.card}>
+              <Text style={s.title}>Fall & sedentary events</Text>
+
+              <Text style={s.caption}>
+                {events.length
+                  ? `${events.length} reported events`
+                  : 'No events loaded in this session'}
+              </Text>
+              {events.map((item, i) => (
+                <View key={i} style={s.record}>
+                  <Text style={s.note}>{friendly(item.remindEvent)}</Text>
+                  <Text style={s.caption}>{recordTime(item)}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+type FormProps = {
+  item: DeviceRecord;
+  colors: Palette;
+  disabled: boolean;
+  save: (options: DeviceRecord) => Promise<void>;
+};
+function SlideSwitch({
+  label,
+  value,
+  disabled,
+  colors,
+  onChange,
+}: {
+  label: string;
+  value: boolean;
+  disabled: boolean;
+  colors: Palette;
+  onChange: (v: boolean) => void;
+}) {
+  const s = useMemo(() => styles(colors), [colors]);
+  const slide = useRef(new Animated.Value(value ? 1 : 0)).current;
+  useEffect(() => {
+    const anim = Animated.timing(slide, {
+      toValue: value ? 1 : 0,
+      duration: 180,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [value, slide]);
+  return (
+    <Pressable
+      disabled={disabled}
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityState={{
+        checked: value,
+        disabled,
+      }}
+      onPress={() => onChange(!value)}
+      style={s.row}
+    >
+      <Text style={s.muted}>{label}</Text>
+      <View
+        style={[
+          s.toggleTrack,
+          value && s.toggleTrackOn,
+          disabled && s.dim,
+        ]}
+      >
+        <Animated.View
+          style={[
+            s.toggleThumb,
+            {
+              transform: [
+                {
+                  translateX: slide.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0, 20],
+                  }),
+                },
+              ],
+            },
+          ]}
+        />
+      </View>
+    </Pressable>
+  );
+}
+
+function useForm(colors: Palette, disabled: boolean) {
+  const s = useMemo(() => styles(colors), [colors]);
+  const [error, setError] = useState('');
+  const field = (
+    label: string,
+    value: string,
+    change: (v: string) => void,
+    numeric = false,
+  ) => (
+    <View style={s.field}>
+      <Text style={s.caption}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        value={value}
+        onChangeText={change}
+        editable={!disabled}
+        keyboardType={numeric ? 'number-pad' : 'default'}
+        style={s.input}
+      />
+    </View>
+  );
+  const toggle = (
+    label: string,
+    value: boolean,
+    change: (v: boolean) => void,
+  ) => (
+    <SlideSwitch
+      label={label}
+      value={value}
+      disabled={disabled}
+      colors={colors}
+      onChange={change}
+    />
+  );
+  const save = (label: string, action: () => Promise<void>) => (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        disabled={disabled}
+        onPress={async () => {
+          setError('');
+          try {
+            await action();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+          }
+        }}
+        style={[s.button, disabled && s.dim]}
+      >
+        <Text style={s.buttonText}>{label}</Text>
+      </Pressable>
+      {!!error && (
+        <ResultModal
+          feedback={{
+            success: false,
+            title: 'Check your details',
+            message: error,
+          }}
+          colors={colors}
+          close={() => setError('')}
+        />
+      )}
+    </>
+  );
+  return {
+    s,
+    field,
+    toggle,
+    save,
+  };
+}
+function Profile({ item, colors, disabled, save }: FormProps) {
+  const f = useForm(colors, disabled);
+  const [values, setValues] = useState<Record<string, string>>({
+    height: '',
+    weight: '',
+    age: '',
+    steps: '',
+    sleep: '',
+  });
+  const [sex, setSex] = useState<string>();
+  const { height, weight, age, steps, sleep, male } = item;
+  useEffect(() => {
+    if (
+      [height, weight, age, steps, sleep, male].every(
+        value => value === undefined,
+      )
+    )
+      return;
+    setValues({
+      height: typeof height === 'number' ? String(height) : '',
+      weight: typeof weight === 'number' ? String(weight) : '',
+      age: typeof age === 'number' ? String(age) : '',
+      steps: typeof steps === 'number' ? String(steps) : '',
+      sleep: typeof sleep === 'number' ? String(sleep) : '',
+    });
+    setSex(typeof male === 'boolean' ? (male ? 'Male' : 'Female') : undefined);
+  }, [height, weight, age, steps, sleep, male]);
+  const [picker, setPicker] = useState<'height' | 'weight' | 'sleep'>();
+  const labels: Record<string, string> = {
+    height: 'Height (cm)',
+    weight: 'Weight (kg)',
+    age: 'Age (years)',
+    steps: 'Daily step goal',
+    sleep: 'Sleep goal (hh:mm)',
+  };
+  return (
+    <View style={f.s.record}>
+      {Object.keys(values).map(key => (
+        <React.Fragment key={key}>
+          {key === 'height' || key === 'weight' || key === 'sleep' ? (
+            <View style={f.s.field}>
+              <Text style={f.s.caption}>{labels[key]}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Select ${
+                  key === 'sleep' ? 'sleep goal' : key
+                }`}
+                disabled={disabled}
+                onPress={() => setPicker(key)}
+                style={[f.s.input, disabled && f.s.dim]}
+              >
+                <Text style={f.s.value}>
+                  {values[key]
+                    ? key === 'sleep'
+                      ? `${String(
+                          Math.floor(Number(values.sleep) / 60),
+                        ).padStart(2, '0')}:${String(
+                          Number(values.sleep) % 60,
+                        ).padStart(2, '0')}`
+                      : `${values[key]} ${key === 'height' ? 'cm' : 'kg'}`
+                    : 'Select'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            f.field(
+              labels[key],
+              values[key],
+              value =>
+                setValues(previous => ({
+                  ...previous,
+                  [key]: value,
+                })),
+              true,
+            )
+          )}
+        </React.Fragment>
+      ))}
+      {picker && (
+        <WheelPicker
+          duration={picker === 'sleep'}
+          title={
+            picker === 'sleep'
+              ? 'Sleep goal'
+              : picker === 'height'
+              ? 'Height'
+              : 'Weight'
+          }
+          colors={colors}
+          columns={
+            picker === 'sleep'
+              ? [
+                  {
+                    label: 'Hours',
+                    min: 1,
+                    max: 24,
+                    value: Math.floor(Number(values.sleep || 480) / 60),
+                    pad: true,
+                  },
+                  {
+                    label: 'Minutes',
+                    min: 0,
+                    max: 59,
+                    value: Number(values.sleep || 480) % 60,
+                    pad: true,
+                  },
+                ]
+              : [
+                  {
+                    label: picker === 'height' ? 'cm' : 'kg',
+                    min: picker === 'height' ? 30 : 10,
+                    max: 250,
+                    value: Number(
+                      values[picker] || (picker === 'height' ? 170 : 70),
+                    ),
+                  },
+                ]
+          }
+          close={() => setPicker(undefined)}
+          confirm={selected => {
+            const value =
+              picker === 'sleep'
+                ? Math.min(1440, selected[0] * 60 + selected[1])
+                : selected[0];
+            setValues(previous => ({
+              ...previous,
+              [picker]: String(value),
+            }));
+            setPicker(undefined);
+          }}
+        />
+      )}
+      <Text style={f.s.caption}>Sex used by the band algorithm</Text>
+      <View style={f.s.tabs}>
+        {['Female', 'Male'].map(option => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{
+              selected: sex === option,
+            }}
+            disabled={disabled}
+            key={option}
+            onPress={() => setSex(option)}
+            style={[f.s.tab, sex === option && f.s.selected]}
+          >
+            <Text style={f.s.buttonText}>{option}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {f.save('Save profile and goals', async () => {
+        if (!sex || Object.values(values).some(value => !/^\d+$/.test(value)))
+          throw new Error(
+            'Fill in every field and select the sex used by the band.',
+          );
+        await save({
+          ...Object.fromEntries(
+            Object.entries(values).map(([key, value]) => [key, Number(value)]),
+          ),
+          male: sex === 'Male',
+        });
+      })}
+    </View>
+  );
+}
+const customSensorLabels: readonly [string, string][] = [
+  ['heart', 'Auto heart rate'],
+  ['bp', 'Auto blood pressure'],
+  ['hrv', 'Auto HRV'],
+  ['temperature', 'Auto temperature'],
+  ['stress', 'Auto stress'],
+  ['glucose', 'Auto blood glucose'],
+  ['bloodComponents', 'Auto blood components'],
+];
+
+function BandAutoDetect({
+  customAuto,
+  spo2Auto,
+  colors,
+  disabled,
+  onToggleCustom,
+  onToggleSpo2,
+}: {
+  customAuto?: DeviceRecord;
+  spo2Auto?: DeviceRecord;
+  colors: Palette;
+  disabled: boolean;
+  onToggleCustom: (key: string, enabled: boolean) => void;
+  onToggleSpo2: (
+    enabled: boolean,
+    schedule: {
+      startHour: number;
+      startMinute: number;
+      endHour: number;
+      endMinute: number;
+    },
+  ) => void;
+}) {
+  const f = useForm(colors, disabled);
+  const supportedCustom = customSensorLabels.filter(([key]) => {
+    const entry = customAuto?.[key] as DeviceRecord | undefined;
+    return entry?.supported === true;
+  });
+  const spo2Supported = spo2Auto?.supported === true;
+  if (!supportedCustom.length && !spo2Supported) return null;
+  const startHour = Number(spo2Auto?.startHour ?? 0);
+  const startMinute = Number(spo2Auto?.startMinute ?? 0);
+  const endHour = Number(spo2Auto?.endHour ?? 23);
+  const endMinute = Number(spo2Auto?.endMinute ?? 59);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    <View style={f.s.card} testID="band-auto-detect-card">
+      <Text style={f.s.title}>Band sensor auto-detect</Text>
+      <Text style={f.s.caption}>
+        Runs directly on your band even when your phone is locked or away, and
+        saves preferences locally.
+      </Text>
+      {supportedCustom.map(([key, label]) => {
+        const entry = customAuto?.[key] as DeviceRecord;
+        return (
+          <View key={key} style={f.s.record}>
+            {f.toggle(label, entry.enabled === true, next =>
+              onToggleCustom(key, next),
+            )}
+          </View>
+        );
+      })}
+      {spo2Supported && (
+        <View style={f.s.record}>
+          {f.toggle(
+            'Auto blood oxygen (SpO₂)',
+            spo2Auto?.enabled === true,
+            next =>
+              onToggleSpo2(next, {
+                startHour,
+                startMinute,
+                endHour,
+                endMinute,
+              }),
+          )}
+          <Text style={f.s.caption}>
+            Schedule: {pad(startHour)}:{pad(startMinute)}–{pad(endHour)}:
+            {pad(endMinute)}
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function Monitoring({ item, colors, disabled, save }: FormProps) {
+  const f = useForm(colors, disabled);
+  const [enabled, setEnabled] = useState(Boolean(item.switchOpen));
+  const [interval, setInterval] = useState(String(item.measureInterval ?? ''));
+  const [low, setLow] = useState(item.lowOxygenAlertSwitch === 1);
+  useEffect(() => {
+    setEnabled(Boolean(item.switchOpen));
+    setInterval(String(item.measureInterval ?? ''));
+    setLow(item.lowOxygenAlertSwitch === 1);
+  }, [item.switchOpen, item.measureInterval, item.lowOxygenAlertSwitch]);
+  return (
+    <View style={f.s.record}>
+      <Text style={f.s.title}>{friendly(item.funType)}</Text>
+      {f.toggle(`${friendly(item.funType)} monitoring`, enabled, setEnabled)}
+      <Text style={f.s.caption}>
+        Window: {clock(Number(item.currentStartMinute ?? 0))}–
+        {clock(Number(item.currentEndMinute ?? 0))}
+      </Text>
+      {item.intervalModify === true ? (
+        f.field(
+          `Interval minutes for ${friendly(item.funType)}`,
+          interval,
+          setInterval,
+          true,
+        )
+      ) : (
+        <Text style={f.s.caption}>
+          Band interval: {String(item.measureInterval ?? '—')} minutes
+        </Text>
+      )}
+      {Number(item.lowOxygenAlertSwitch) >= 0 &&
+        f.toggle('Low oxygen alert', low, setLow)}
+      {f.save(
+        `Save ${friendly(item.funType).toLowerCase()} monitoring`,
+        async () => {
+          const options: DeviceRecord = {
+            kind: item.funType,
+            enabled,
+          };
+          if (item.intervalModify === true) {
+            if (!/^\d+$/.test(interval))
+              throw new Error('Enter a whole number of minutes.');
+            options.interval = Number(interval);
+          }
+          if (Number(item.lowOxygenAlertSwitch) >= 0)
+            options.lowOxygenAlert = low;
+          await save(options);
+        },
+      )}
+    </View>
+  );
+}
+function Reminder({ item, colors, disabled, save }: FormProps) {
+  const f = useForm(colors, disabled);
+  const initial = (key: string) => {
+    const t = item[key] as DeviceRecord;
+    return clock(Number(t?.hour ?? 0) * 60 + Number(t?.minute ?? 0));
+  };
+  const [enabled, setEnabled] = useState(Boolean(item.status));
+  const [start, setStart] = useState(initial('startTime'));
+  const [end, setEnd] = useState(initial('endTime'));
+  const [interval, setInterval] = useState(String(item.interval ?? 60));
+  const savedStart = initial('startTime'),
+    savedEnd = initial('endTime');
+  useEffect(() => {
+    setEnabled(Boolean(item.status));
+    setStart(savedStart);
+    setEnd(savedEnd);
+    setInterval(String(item.interval ?? 60));
+  }, [item.status, item.interval, savedStart, savedEnd]);
+  return (
+    <View style={f.s.record}>
+      <Text style={f.s.title}>{friendly(item.remindType)}</Text>
+      {f.toggle(`${friendly(item.remindType)} reminder`, enabled, setEnabled)}
+      {f.field('Start time (HH:MM)', start, setStart)}
+      {f.field('End time (HH:MM)', end, setEnd)}
+      {f.field('Reminder interval minutes', interval, setInterval, true)}
+      {f.save(
+        `Save ${friendly(item.remindType).toLowerCase()} reminder`,
+        async () => {
+          if (!/^\d+$/.test(interval))
+            throw new Error('Enter a whole number of minutes.');
+          await save({
+            kind: item.remindType,
+            enabled,
+            start: parseClock(start),
+            end: parseClock(end),
+            interval: Number(interval),
+          });
+        },
+      )}
+    </View>
+  );
+}
+function HeartAlert({ item, colors, disabled, save }: FormProps) {
+  const f = useForm(colors, disabled);
+  const [enabled, setEnabled] = useState(Boolean(item.open));
+  const [high, setHigh] = useState(String(item.heartHigh ?? 120));
+  const [low, setLow] = useState(String(item.heartLow ?? 40));
+  useEffect(() => {
+    setEnabled(Boolean(item.open));
+    setHigh(String(item.heartHigh ?? 120));
+    setLow(String(item.heartLow ?? 40));
+  }, [item.open, item.heartHigh, item.heartLow]);
+  return (
+    <View style={f.s.record}>
+      {f.toggle('Heart-rate alerts', enabled, setEnabled)}
+      {f.field('High heart rate (bpm)', high, setHigh, true)}
+      {f.field('Low heart rate (bpm)', low, setLow, true)}
+      {f.save('Save heart-rate alerts', async () => {
+        if (!/^\d+$/.test(high) || !/^\d+$/.test(low))
+          throw new Error('Enter whole-number heart-rate limits.');
+        await save({
+          enabled,
+          high: Number(high),
+          low: Number(low),
+        });
+      })}
+    </View>
+  );
+}
+function Cycle({ item, colors, disabled, save }: FormProps) {
+  const f = useForm(colors, disabled);
+  const last = item.menesLasterday as DeviceRecord | undefined;
+  const [enabled, setEnabled] = useState(item.womenStatus === 'MENES');
+  const [date, setDate] = useState(
+    last
+      ? `${last.year}-${String(last.month).padStart(2, '0')}-${String(
+          last.day,
+        ).padStart(2, '0')}`
+      : '',
+  );
+  const [period, setPeriod] = useState(String(item.menseLength ?? 5));
+  const [cycle, setCycle] = useState(String(item.menesInterval ?? 28));
+  const savedDate = last
+    ? `${last.year}-${String(last.month).padStart(2, '0')}-${String(
+        last.day,
+      ).padStart(2, '0')}`
+    : '';
+  useEffect(() => {
+    setEnabled(item.womenStatus === 'MENES');
+    setDate(savedDate);
+    setPeriod(String(item.menseLength ?? 5));
+    setCycle(String(item.menesInterval ?? 28));
+  }, [item.womenStatus, item.menseLength, item.menesInterval, savedDate]);
+  return (
+    <View style={f.s.record}>
+      {f.toggle('Menstrual tracking', enabled, setEnabled)}
+      {f.field('Last period (YYYY-MM-DD)', date, setDate)}
+      {f.field('Period length days', period, setPeriod, true)}
+      {f.field('Cycle length days', cycle, setCycle, true)}
+      {f.save('Save cycle settings', async () => {
+        if (
+          !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          !/^\d+$/.test(period) ||
+          !/^\d+$/.test(cycle)
+        )
+          throw new Error('Check the date and day counts.');
+        await save({
+          enabled,
+          date,
+          period: Number(period),
+          cycle: Number(cycle),
+        });
+      })}
+    </View>
+  );
+}
+const styles = (c: Palette) =>
+  StyleSheet.create({
+    section: {
+      gap: 14,
+    },
+    heading: {
+      fontSize: 21,
+      fontWeight: '600',
+      color: c.text,
+    },
+    tabs: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    tab: {
+      padding: 10,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.secondary,
+    },
+    selected: {
+      borderColor: c.accent,
+      backgroundColor: c.surface,
+    },
+    card: {
+      borderRadius: 28,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+      backgroundImage: c.glassSheen,
+      padding: 24,
+      gap: 14,
+      elevation: 2,
+    },
+    ecgLink: { minHeight: 76, paddingTop: 18 },
+    metricSection: {
+      gap: 10,
+      paddingTop: 18,
+      borderTopWidth: 1,
+      borderTopColor: c.divider,
+    },
+    metricDot: {
+      width: 10,
+      height: 10,
+      borderRadius: 5,
+    },
+    title: {
+      fontSize: 17,
+      fontWeight: '600',
+      color: c.text,
+    },
+    muted: {
+      fontSize: 13,
+      color: c.muted,
+      lineHeight: 21,
+      flexShrink: 1,
+    },
+    caption: {
+      fontSize: 12,
+      color: c.caption,
+      lineHeight: 18,
+    },
+    note: {
+      fontSize: 13,
+      color: c.accent,
+      lineHeight: 21,
+    },
+    value: {
+      fontSize: 16,
+      fontWeight: '600',
+      color: c.text,
+      flexShrink: 1,
+    },
+    row: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: 12,
+    },
+    button: {
+      padding: 13,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: c.secondaryBorder,
+      backgroundColor: c.secondary,
+      alignItems: 'center',
+    },
+    buttonText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: c.secondaryText,
+    },
+    dim: {
+      opacity: 0.4,
+    },
+    record: {
+      borderTopWidth: 1,
+      borderTopColor: c.divider,
+      paddingTop: 14,
+      gap: 9,
+    },
+    field: {
+      gap: 5,
+    },
+    input: {
+      borderWidth: 1,
+      borderColor: c.inputBorder,
+      borderRadius: 12,
+      padding: 10,
+      color: c.text,
+      backgroundColor: c.inset,
+    },
+    toggleTrack: {
+      width: 48,
+      height: 28,
+      borderRadius: 14,
+      padding: 3,
+      justifyContent: 'center',
+      backgroundColor: c.inactive,
+    },
+    toggleTrackOn: {
+      backgroundColor: c.action,
+    },
+    toggleThumb: {
+      width: 22,
+      height: 22,
+      borderRadius: 11,
+      backgroundColor: '#FFFFFF',
+      elevation: 2,
+    },
+  });

@@ -1,0 +1,40 @@
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+
+// Reserve one unique version per APK/AAB build invocation, including IDE builds.
+// Tests, help, clean, and dry runs do not consume versions. Failed builds may.
+def versionFile = rootProject.file('version.properties')
+def lockFile = rootProject.file('.version.lock')
+def channel = FileChannel.open(lockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+def versionLock = channel.lock()
+try {
+    def values = new Properties()
+    versionFile.withInputStream { values.load(it) }
+    def base = values.getProperty('baseVersion')
+    def number = Integer.parseInt(values.getProperty('buildNumber'))
+    def code = Integer.parseInt(values.getProperty('versionCode'))
+    if (!(base ==~ /\d+\.\d+/) || number < 0 || code < 1 || code >= 2100000000) {
+        throw new GradleException('Invalid Android version.properties. Keep versionCode positive and increasing.')
+    }
+    def buildsApk = gradle.startParameter.taskNames.any { requested ->
+        def name = requested.tokenize(':').last()
+        name ==~ /(?i)((assemble|bundle|install)([A-Z].*)?|build|package(Debug|Release))/
+    }
+    if (buildsApk && !gradle.startParameter.dryRun) {
+        number++
+        code++
+        values.setProperty('buildNumber', number.toString())
+        values.setProperty('versionCode', code.toString())
+        def temporary = rootProject.file('version.properties.tmp')
+        temporary.withOutputStream { values.store(it, 'Automatically reserved Android build version') }
+        Files.move(temporary.toPath(), versionFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        logger.lifecycle("PulseBand build version: ${base}.${number} (${code})")
+    }
+    project.ext.pulseVersionName = "${base}.${number}".toString()
+    project.ext.pulseVersionCode = code
+} finally {
+    versionLock.release()
+    channel.close()
+}

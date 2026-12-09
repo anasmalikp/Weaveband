@@ -1,0 +1,48 @@
+{
+  "name": "PulseBand",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "android": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Mode install",
+    "lint": "eslint appVersion.ts App.tsx ActivityDetails.tsx EcgScreen.tsx EcgWaveform.tsx ecg.ts useEcg.ts DeviceFeatures.tsx WheelPicker.tsx UiGraphics.tsx ProgressRing.tsx ResultModal.tsx BandConnection.tsx HeartHistoryCard.tsx HealthRestOverview.tsx SleepPresentation.tsx heartHistory.ts WorkoutMotion.tsx WorkoutsScreen.tsx workouts.ts useWorkouts.ts battery.ts savedSettings.ts health.ts insights.ts theme.ts sleep.ts __tests__",
+    "start": "react-native start",
+    "test": "jest",
+    "typecheck": "tsc --noEmit",
+    "build:android": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Mode debug",
+    "build:release": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Mode release",
+    "emulator": "powershell -ExecutionPolicy Bypass -File scripts/run-emulator.ps1",
+    "build:emulator": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Mode emulator",
+    "android:wireless": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Mode wireless",
+    "wireless:setup": "powershell -ExecutionPolicy Bypass -File scripts/wireless-android.ps1 -Action setup",
+    "install:wireless": "powershell -ExecutionPolicy Bypass -File scripts/wireless-android.ps1 -Action install"
+  },
+  "dependencies": {
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "^5.5.2"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/preset-env": "^7.25.3",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native-community/cli-platform-android": "20.2.0",
+    "@react-native-community/cli-platform-ios": "20.2.0",
+    "@react-native/babel-preset": "0.88.1",
+    "@react-native/eslint-config": "0.88.1",
+    "@react-native/jest-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1",
+    "@react-native/typescript-config": "0.88.1",
+    "@types/jest": "^29.5.13",
+    "@types/react": "^19.2.0",
+    "@types/react-test-renderer": "^19.1.0",
+    "eslint": "^8.19.0",
+    "jest": "^29.6.3",
+    "prettier": "2.8.8",
+    "react-test-renderer": "19.3.0",
+    "typescript": "^6.0.3"
+  },
+  "engines": {
+    "node": ">= 22.11.0"
+  }
+}
