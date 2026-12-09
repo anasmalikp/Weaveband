@@ -7,7 +7,6 @@ import React, {
 } from 'react';
 import {
   Animated,
-  AppState,
   NativeEventEmitter,
   NativeModules,
   Pressable,
@@ -18,6 +17,8 @@ import {
 } from 'react-native';
 import type { Palette } from './theme';
 import { installedAppVersion } from './appVersion';
+import { mergeAutoEntry, mergeCustomAuto } from './autoDetect';
+import RenameBand from './RenameBand';
 import WorkoutsScreen from './WorkoutsScreen';
 import EcgScreen from './EcgScreen';
 import { useEcg } from './useEcg';
@@ -37,6 +38,7 @@ import {
   clock,
   friendly,
   measurements,
+  measurementReading,
   latestMetricReading,
   parseClock,
   readings,
@@ -86,6 +88,7 @@ export type FeaturePage =
 const api: DeviceAPI = NativeModules.Band;
 const tabs = ['Health', 'Workouts', 'Settings', 'Safety'] as const;
 const savedActions: Record<string, string> = {
+  renameBand: 'Band name',
   profile: 'Profile and goals',
   setAuto: 'Automatic monitoring',
   setCustomAuto: 'Band sensor auto-detect',
@@ -132,17 +135,40 @@ export default function DeviceFeatures({
   const [results, setResults] = useState<Record<string, DeviceRecord>>(
     () => savedSettings?.readings ?? {},
   );
-  const [periodicInterval, setPeriodicInterval] = useState<number>(
-    () => savedSettings?.periodicInterval ?? 0,
+  const metricReadings = useMemo(
+    () =>
+      Object.fromEntries(
+        measurements.map(item => [
+          item.key,
+          measurementReading(results, item.key),
+        ]),
+      ),
+    [results],
   );
-  const [periodicSweep, setPeriodicSweep] = useState('');
-  const [lastSweepAt, setLastSweepAt] = useState<number>();
+  const [checking, setChecking] = useState('');
+  const [lastCheckAt, setLastCheckAt] = useState<number>();
+  const checkInFlight = useRef(false);
+  const checkGeneration = useRef(0);
+  const stopChecks = useRef(false);
   const [metricErrors, setMetricErrors] = useState<Record<string, string>>({});
   const [measuring, setMeasuring] = useState('');
   const [progress, setProgress] = useState(0);
   const [auto, setAuto] = useState<DeviceRecord[]>();
-  const [customAuto, setCustomAuto] = useState<DeviceRecord>();
-  const [spo2Auto, setSpo2Auto] = useState<DeviceRecord>();
+  const [customAuto, setCustomAuto] = useState<DeviceRecord | undefined>(
+    savedSettings?.customAuto,
+  );
+  const [spo2Auto, setSpo2Auto] = useState<DeviceRecord | undefined>(
+    savedSettings?.spo2Auto,
+  );
+  const autoSettingsKey = useRef(settingsKey);
+  const [bandName, setBandName] = useState<string | undefined>(
+    savedSettings?.bandName,
+  );
+  const [inlineStatus, setInlineStatus] = useState<{
+    action: string;
+    message: string;
+    error?: boolean;
+  }>();
   const [heartPoints, setHeartPoints] = useState<HeartPoint[]>([]);
   const [heartSyncedAt, setHeartSyncedAt] = useState<number>();
   const [heartSyncing, setHeartSyncing] = useState(false);
@@ -173,6 +199,7 @@ export default function DeviceFeatures({
   const [feedback, setFeedback] = useState<SaveFeedback>();
   useEffect(() => {
     setFeedback(undefined);
+    setInlineStatus(undefined);
   }, [page, selectedTab]);
   const savedCache = useRef(savedSettings);
   savedCache.current = savedSettings;
@@ -194,8 +221,22 @@ export default function DeviceFeatures({
     if (!connected && savedSettings?.capabilities)
       setCaps(savedSettings.capabilities);
     setAuto(savedSettings?.monitoring);
-    setCustomAuto(savedSettings?.customAuto);
-    setSpo2Auto(savedSettings?.spo2Auto);
+    if (autoSettingsKey.current !== settingsKey) {
+      autoSettingsKey.current = settingsKey;
+      setCustomAuto(savedSettings?.customAuto);
+      setSpo2Auto(savedSettings?.spo2Auto);
+      setBandName(savedSettings?.bandName);
+      setInlineStatus(undefined);
+    } else {
+      if (typeof savedSettings?.bandName === 'string')
+        setBandName(savedSettings.bandName);
+      setCustomAuto(previous =>
+        mergeCustomAuto(previous, savedSettings?.customAuto),
+      );
+      setSpo2Auto(previous =>
+        mergeAutoEntry(previous, savedSettings?.spo2Auto),
+      );
+    }
     setReminders(savedSettings?.reminders);
     setAlert(savedSettings?.heartAlert);
     setCycle(savedSettings?.cycle);
@@ -203,9 +244,7 @@ export default function DeviceFeatures({
     setSafety(savedSettings?.safety);
     if (savedSettings?.readings)
       setResults(previous => ({ ...savedSettings.readings, ...previous }));
-    if (typeof savedSettings?.periodicInterval === 'number')
-      setPeriodicInterval(savedSettings.periodicInterval);
-  }, [savedSettings, connected]);
+  }, [savedSettings, connected, settingsKey]);
   const epoch = useRef(0);
   const allowed = (key: string) => connected && caps[key] === true;
   const locked = !connected || disabled;
@@ -258,6 +297,10 @@ export default function DeviceFeatures({
   }, [measuring, ecg.recording, onMeasuringChange]);
   useEffect(() => {
     const session = ++epoch.current;
+    checkGeneration.current++;
+    checkInFlight.current = false;
+    stopChecks.current = true;
+    setChecking('');
     setCaps(savedCache.current?.capabilities ?? {});
     setCapError('');
     setResults(savedCache.current?.readings ?? {});
@@ -325,8 +368,13 @@ export default function DeviceFeatures({
     action: string,
     options: DeviceRecord = {},
     receive?: (value: unknown) => void,
+    inline = false,
   ) {
     const session = epoch.current;
+    if (inline) {
+      setInlineStatus(undefined);
+      setFeedback(undefined);
+    }
     await run(async () => {
       try {
         const value = await api.deviceCommand(action, options);
@@ -334,10 +382,21 @@ export default function DeviceFeatures({
         receive?.(value);
         if (savedActions[action]) {
           onSettingsChanged?.();
-          showSaved(action, options);
+          if (inline)
+            setInlineStatus({ action, message: 'Saved on your band.' });
+          else showSaved(action, options);
         }
       } catch (e) {
         if (!savedActions[action]) throw e;
+        if (inline) {
+          if (session === epoch.current)
+            setInlineStatus({
+              action,
+              error: true,
+              message: e instanceof Error ? e.message : String(e),
+            });
+          return;
+        }
         if (session === epoch.current)
           setFeedback({
             success: false,
@@ -447,6 +506,10 @@ export default function DeviceFeatures({
     });
   }
   async function cancel() {
+    if (checkInFlight.current) {
+      stopChecks.current = true;
+      setChecking('Stopping');
+    }
     try {
       await api.cancelDeviceMeasurement();
     } catch (e) {
@@ -478,13 +541,19 @@ export default function DeviceFeatures({
       <Text style={s.buttonText}>{label}</Text>
     </Pressable>
   );
-  const resultRows = (record: DeviceRecord) =>
-    readings(record).map(row => (
-      <View key={row.label} style={s.row}>
-        <Text style={s.muted}>{row.label}</Text>
-        <Text style={s.value}>{row.value}</Text>
-      </View>
-    ));
+  const resultRows = (rows: ReturnType<typeof readings>, title: string) =>
+    rows.map(row =>
+      rows.length === 1 && row.label === title ? (
+        <Text key={row.label} style={s.value}>
+          {row.value}
+        </Text>
+      ) : (
+        <View key={row.label} style={s.row}>
+          <Text style={s.muted}>{row.label}</Text>
+          <Text style={s.value}>{row.value}</Text>
+        </View>
+      ),
+    );
   const loadedPages = useRef(new Set<string>());
   const lastHistorySync = useRef(0);
   const automaticHistoryFailed = useRef(false);
@@ -563,8 +632,16 @@ export default function DeviceFeatures({
             receive(value);
           }
           for (const [action, receive] of [
-            ['readCustomAuto', (v: unknown) => setCustomAuto(v as DeviceRecord)],
-            ['readSpo2Auto', (v: unknown) => setSpo2Auto(v as DeviceRecord)],
+            [
+              'readCustomAuto',
+              (v: unknown) =>
+                setCustomAuto(previous => mergeCustomAuto(previous, v)),
+            ],
+            [
+              'readSpo2Auto',
+              (v: unknown) =>
+                setSpo2Auto(previous => mergeAutoEntry(previous, v)),
+            ],
           ] as const) {
             try {
               const value = await api.deviceCommand(action, {});
@@ -663,18 +740,33 @@ export default function DeviceFeatures({
       }
     });
   };
-  const runPeriodicSweepRef = useRef<() => Promise<void>>(async () => {});
-  runPeriodicSweepRef.current = async () => {
-    if (!connected || measuring || workouts.active || ecg.active || periodicSweep)
+  const runAllChecks = async () => {
+    if (
+      !connected ||
+      disabled ||
+      measuring ||
+      workouts.active ||
+      ecg.active ||
+      checkInFlight.current
+    )
       return;
     const targets = measurements.filter(item => allowed(item.capability));
     if (!targets.length) return;
     const session = epoch.current;
-    await runQuiet(async () => {
-      try {
+    const generation = ++checkGeneration.current;
+    checkInFlight.current = true;
+    stopChecks.current = false;
+    try {
+      await run(async () => {
         for (const item of targets) {
-          if (session !== epoch.current || !connected) break;
-          setPeriodicSweep(item.title);
+          if (
+            session !== epoch.current ||
+            generation !== checkGeneration.current ||
+            stopChecks.current
+          )
+            break;
+          setChecking(item.title);
+          setMeasuring(item.key);
           try {
             const value = await api.deviceCommand('measure', {
               kind: item.key,
@@ -690,30 +782,28 @@ export default function DeviceFeatures({
               }));
               setMetricErrors(previous => ({ ...previous, [item.key]: '' }));
             }
-          } catch (e) {
-            if (session === epoch.current)
+          } catch (error) {
+            if ((error as { code?: string })?.code === 'CANCELLED')
+              stopChecks.current = true;
+            if (session === epoch.current && !stopChecks.current)
               setMetricErrors(previous => ({
                 ...previous,
-                [item.key]: e instanceof Error ? e.message : String(e),
+                [item.key]:
+                  error instanceof Error ? error.message : String(error),
               }));
+          } finally {
+            if (session === epoch.current) setMeasuring('');
           }
         }
-        if (session === epoch.current) setLastSweepAt(Date.now());
-      } finally {
-        if (session === epoch.current) setPeriodicSweep('');
+        if (session === epoch.current && !stopChecks.current)
+          setLastCheckAt(Date.now());
+      });
+    } finally {
+      if (generation === checkGeneration.current) {
+        checkInFlight.current = false;
+        setChecking('');
       }
-    });
-  };
-  useEffect(() => {
-    if (!connected || periodicInterval <= 0) return;
-    const timer = setInterval(() => {
-      if (AppState.currentState === 'active')
-        runPeriodicSweepRef.current().catch(() => {});
-    }, periodicInterval * 60_000);
-    return () => clearInterval(timer);
-  }, [connected, periodicInterval]);
-  const setSchedule = (minutes: number) => {
-    setPeriodicInterval(minutes);
+    }
   };
   const refreshStored = useCallback(
     (scope?: 'overview' | 'page', navigation = false) =>
@@ -753,6 +843,7 @@ export default function DeviceFeatures({
     return null;
   const renderMeasurement = (item: (typeof measurements)[number]) => {
     const tone = tilePalette(item.key, colors);
+    const reading = metricReadings[item.key];
     return (
       <View
         key={item.key}
@@ -768,17 +859,19 @@ export default function DeviceFeatures({
             Variation between heartbeats, measured in milliseconds.
           </Text>
         )}
-        {results[item.key] ? (
+        {reading ? (
           <>
-            {resultRows(results[item.key])}
-            <Text style={s.caption}>
-              {results[item.key].source === 'recorded'
-                ? 'Recorded'
-                : 'Measured'}{' '}
-              {new Date(
-                Number(results[item.key].recordedAt),
-              ).toLocaleTimeString()}
-            </Text>
+            {resultRows(reading.rows, item.title)}
+            {typeof reading.record.recordedAt === 'number' &&
+              Number.isFinite(reading.record.recordedAt) &&
+              reading.record.recordedAt > 0 && (
+                <Text style={s.caption}>
+                  {reading.record.source === 'recorded'
+                    ? 'Recorded'
+                    : 'Measured'}{' '}
+                  {new Date(reading.record.recordedAt).toLocaleTimeString()}
+                </Text>
+              )}
           </>
         ) : (
           <Text style={s.value}>—</Text>
@@ -864,62 +957,45 @@ export default function DeviceFeatures({
         <>
           {tab === 'Health' && (
             <FitnessTile
-              kind="periodic"
+              kind="check"
               colors={colors}
               index={0}
               style={s.card}
-              testID="periodic-monitoring-card"
+              testID="run-all-checks-card"
             >
               <View style={s.row}>
-                <Text style={s.title}>Periodic monitoring</Text>
-                <Text style={s.note}>
-                  {periodicSweep
-                    ? `Checking ${periodicSweep}…`
-                    : periodicInterval > 0
-                    ? `Every ${periodicInterval} min`
-                    : 'Off'}
-                </Text>
+                <Text style={s.title}>Health check</Text>
+                {!!checking && <Text style={s.note}>Checking {checking}…</Text>}
               </View>
               <Text style={s.caption}>
-                Runs supported band checks sequentially while connected and open,
-                and saves each reading so Health keeps your latest data.
+                Run supported checks once, when you choose. Automatic monitoring
+                is handled by your band.
               </Text>
-              <View style={s.tabs}>
-                {[
-                  { label: 'Off', minutes: 0 },
-                  { label: '15 min', minutes: 15 },
-                  { label: '30 min', minutes: 30 },
-                  { label: '60 min', minutes: 60 },
-                ].map(option => (
-                  <Pressable
-                    key={option.minutes}
-                    accessibilityRole="button"
-                    accessibilityState={{
-                      selected: periodicInterval === option.minutes,
-                    }}
-                    onPress={() => setSchedule(option.minutes)}
-                    style={[
-                      s.tab,
-                      periodicInterval === option.minutes && s.selected,
-                    ]}
-                  >
-                    <Text style={s.buttonText}>{option.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              {lastSweepAt !== undefined && (
+              {lastCheckAt !== undefined && (
                 <Text style={s.caption}>
-                  Last full check: {new Date(lastSweepAt).toLocaleTimeString()}
+                  Last full check: {new Date(lastCheckAt).toLocaleTimeString()}
                 </Text>
               )}
-              {button(
-                periodicSweep
-                  ? `Checking ${periodicSweep.toLowerCase()}…`
-                  : 'Run all checks now',
-                () => runPeriodicSweepRef.current(),
-                connected &&
-                  !periodicSweep &&
-                  measurements.some(item => allowed(item.capability)),
+              {checking ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={stopChecks.current}
+                  onPress={cancel}
+                  style={s.button}
+                >
+                  <Text style={s.buttonText}>
+                    {stopChecks.current ? 'Stopping…' : 'Stop all checks'}
+                  </Text>
+                </Pressable>
+              ) : (
+                button(
+                  'Run all checks now',
+                  runAllChecks,
+                  connected &&
+                    !workouts.active &&
+                    !ecg.active &&
+                    measurements.some(item => allowed(item.capability)),
+                )
               )}
             </FitnessTile>
           )}
@@ -955,6 +1031,7 @@ export default function DeviceFeatures({
                 item =>
                   item.key === key &&
                   (allowed(item.capability) ||
+                    !!metricReadings[item.key] ||
                     ('history' in item && allowed(item.history)) ||
                     (!connected &&
                       ['temperature', 'hrv', 'bloodPressure'].includes(
@@ -1101,6 +1178,34 @@ export default function DeviceFeatures({
       {tab === 'Settings' && (
         <>
           <View style={s.card}>
+            <RenameBand
+              key={settingsKey || 'band-name'}
+              name={bandName}
+              colors={colors}
+              maximumBytes={caps.bandNameMaxBytes === 18 ? 18 : 8}
+              disabled={locked}
+              status={
+                inlineStatus?.action === 'renameBand' ? inlineStatus : undefined
+              }
+              save={name =>
+                command(
+                  'renameBand',
+                  { name },
+                  value => {
+                    if (
+                      !value ||
+                      typeof value !== 'object' ||
+                      typeof (value as DeviceRecord).bandName !== 'string'
+                    )
+                      throw new Error('The band did not confirm its new name.');
+                    setBandName((value as DeviceRecord).bandName as string);
+                  },
+                  true,
+                )
+              }
+            />
+          </View>
+          <View style={s.card}>
             <Text style={s.title}>Profile & goals</Text>
             <Text style={s.muted}>
               Your height, weight, age, and sex are used by the band for
@@ -1149,33 +1254,31 @@ export default function DeviceFeatures({
               spo2Auto={spo2Auto}
               colors={colors}
               disabled={locked}
+              status={
+                inlineStatus &&
+                ['setCustomAuto', 'setSpo2Auto'].includes(inlineStatus.action)
+                  ? inlineStatus
+                  : undefined
+              }
               onToggleCustom={(key, enabled) =>
-                command('setCustomAuto', { [key]: enabled }, value => {
-                  setCustomAuto(previous => {
-                    const next = { ...previous };
-                    if (value && typeof value === 'object') {
-                      for (const [k, v] of Object.entries(
-                        value as DeviceRecord,
-                      )) {
-                        if (
-                          v &&
-                          typeof v === 'object' &&
-                          (v as DeviceRecord).supported === true
-                        ) {
-                          next[k] = v;
-                        }
-                      }
-                    }
-                    next[key] = {
-                      ...((next[key] as DeviceRecord | undefined) ?? {
-                        supported: true,
-                      }),
-                      supported: true,
-                      enabled,
-                    };
-                    return next;
-                  });
-                })
+                command(
+                  'setCustomAuto',
+                  { [key]: enabled },
+                  value => {
+                    setCustomAuto(previous => mergeCustomAuto(previous, value));
+                    const entry =
+                      value && typeof value === 'object'
+                        ? ((value as DeviceRecord)[key] as
+                            | DeviceRecord
+                            | undefined)
+                        : undefined;
+                    if (entry?.supported !== true || entry.enabled !== enabled)
+                      throw new Error(
+                        'The band did not confirm this auto-detect change. Refresh and try again.',
+                      );
+                  },
+                  true,
+                )
               }
               onToggleSpo2={(enabled, schedule) =>
                 command(
@@ -1188,9 +1291,17 @@ export default function DeviceFeatures({
                     endMinute: schedule.endMinute,
                   },
                   value => {
-                    if (value && typeof value === 'object')
-                      setSpo2Auto(value as DeviceRecord);
+                    setSpo2Auto(previous => mergeAutoEntry(previous, value));
+                    if (
+                      !value ||
+                      typeof value !== 'object' ||
+                      (value as DeviceRecord).enabled !== enabled
+                    )
+                      throw new Error(
+                        'The band did not confirm the oxygen auto-detect change. Refresh and try again.',
+                      );
                   },
+                  true,
                 )
               }
             />
@@ -1469,11 +1580,7 @@ function SlideSwitch({
     >
       <Text style={s.muted}>{label}</Text>
       <View
-        style={[
-          s.toggleTrack,
-          value && s.toggleTrackOn,
-          disabled && s.dim,
-        ]}
+        style={[s.toggleTrack, value && s.toggleTrackOn, disabled && s.dim]}
       >
         <Animated.View
           style={[
@@ -1747,8 +1854,10 @@ function BandAutoDetect({
   disabled,
   onToggleCustom,
   onToggleSpo2,
+  status,
 }: {
   customAuto?: DeviceRecord;
+  status?: { message: string; error?: boolean };
   spo2Auto?: DeviceRecord;
   colors: Palette;
   disabled: boolean;
@@ -1769,7 +1878,6 @@ function BandAutoDetect({
     return entry?.supported === true;
   });
   const spo2Supported = spo2Auto?.supported === true;
-  if (!supportedCustom.length && !spo2Supported) return null;
   const startHour = Number(spo2Auto?.startHour ?? 0);
   const startMinute = Number(spo2Auto?.startMinute ?? 0);
   const endHour = Number(spo2Auto?.endHour ?? 23);
@@ -1782,34 +1890,60 @@ function BandAutoDetect({
         Runs directly on your band even when your phone is locked or away, and
         saves preferences locally.
       </Text>
+      {!supportedCustom.length && !spo2Supported && (
+        <Text style={f.s.caption}>
+          Monitoring options have not been reported. Pull down to refresh.
+        </Text>
+      )}
       {supportedCustom.map(([key, label]) => {
         const entry = customAuto?.[key] as DeviceRecord;
         return (
           <View key={key} style={f.s.record}>
-            {f.toggle(label, entry.enabled === true, next =>
-              onToggleCustom(key, next),
+            <SlideSwitch
+              label={label}
+              value={entry.enabled === true}
+              colors={colors}
+              disabled={disabled || entry.available === false}
+              onChange={next => onToggleCustom(key, next)}
+            />
+            {entry.available === false && (
+              <Text style={f.s.caption}>
+                Last confirmed setting. Refresh to verify availability.
+              </Text>
             )}
           </View>
         );
       })}
       {spo2Supported && (
         <View style={f.s.record}>
-          {f.toggle(
-            'Auto blood oxygen (SpO₂)',
-            spo2Auto?.enabled === true,
-            next =>
-              onToggleSpo2(next, {
-                startHour,
-                startMinute,
-                endHour,
-                endMinute,
-              }),
+          <SlideSwitch
+            label="Auto blood oxygen (SpO₂)"
+            value={spo2Auto?.enabled === true}
+            disabled={disabled || spo2Auto?.available === false}
+            colors={colors}
+            onChange={next =>
+              onToggleSpo2(next, { startHour, startMinute, endHour, endMinute })
+            }
+          />
+          {spo2Auto?.available === false && (
+            <Text style={f.s.caption}>
+              Last confirmed setting. Refresh to verify availability.
+            </Text>
           )}
           <Text style={f.s.caption}>
             Schedule: {pad(startHour)}:{pad(startMinute)}–{pad(endHour)}:
             {pad(endMinute)}
           </Text>
         </View>
+      )}
+      {!!status && (
+        <Text
+          accessibilityRole={status.error ? 'alert' : undefined}
+          accessibilityLiveRegion="polite"
+          style={status.error ? f.s.note : f.s.caption}
+        >
+          {status.message}
+        </Text>
       )}
     </View>
   );

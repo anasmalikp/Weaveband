@@ -521,6 +521,25 @@ test('displays valid pulse reports and clears data after a lost connection', asy
   expect(text()).not.toContain('72');
 });
 
+test('heart-rate context changes categories during a measurement and disconnect clears them', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await press('Open health');
+  await press('Measure heart rate');
+  await emit({ type: 'heart', bpm: 72, status: 'STATE_HEART_NORMAL' });
+  expect(text()).toContain('Resting-range pulse');
+  await press('Heart rate context: At rest');
+  expect(text()).toContain('Typical resting range');
+  await emit({ type: 'heart', bpm: 120, status: 'STATE_HEART_NORMAL' });
+  expect(text()).toContain('Above typical resting range');
+  await press('Heart rate context: Active');
+  expect(text()).toContain('Active context');
+  expect(text()).toContain('Stop measurement');
+  await emit({ type: 'heart', bpm: 255, status: 'STATE_HEART_NORMAL' });
+  expect(text()).not.toContain('255');
+  await emit({ type: 'state', state: 'disconnected' });
+  expect(text()).not.toContain('Active context');
+});
+
 test('home has an overview and routes to separate pages without disconnecting', async () => {
   expect(text()).toContain('Health insights');
   expect(text()).not.toContain('Measure heart rate');
@@ -646,7 +665,8 @@ test('keeps an advanced measurement alive across navigation and updates home ins
   expect(text()).toContain('A health measurement is in progress.');
   expect(text()).toContain('Stop active measurement');
   await act(async () => resolve({ oxygen: 98, recordedAt: Date.now() }));
-  expect(text()).toContain('Latest blood oxygen: 98 %');
+  expect(text()).toContain('Put blood oxygen in context');
+  expect(text()).toContain('98 %');
   expect(text()).not.toContain('A health measurement is in progress.');
   await press('Open health');
   expect(text()).toContain('98 %');

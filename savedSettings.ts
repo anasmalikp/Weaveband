@@ -2,6 +2,7 @@ import { asRecords, type Capabilities, type DeviceRecord } from './health';
 import type { Goals } from './insights';
 
 export type SavedDeviceSettings = {
+  bandName?: string;
   profile?: DeviceRecord;
   monitoring?: DeviceRecord[];
   reminders?: DeviceRecord[];
@@ -11,7 +12,6 @@ export type SavedDeviceSettings = {
   capabilities?: Capabilities;
   safety?: boolean;
   readings?: Record<string, DeviceRecord>;
-  periodicInterval?: number;
   customAuto?: DeviceRecord;
   spo2Auto?: DeviceRecord;
 };
@@ -108,6 +108,7 @@ export function restoredSettings(value?: DeviceRecord): SavedDeviceSettings {
     };
   }
   return {
+    bandName: typeof value.bandName === 'string' ? value.bandName : undefined,
     profile: Object.keys(record(value.profile)).length
       ? record(value.profile)
       : undefined,
@@ -133,11 +134,6 @@ export function restoredSettings(value?: DeviceRecord): SavedDeviceSettings {
     readings: Object.keys(record(value.readings)).length
       ? (record(value.readings) as Record<string, DeviceRecord>)
       : undefined,
-    periodicInterval:
-      typeof value.periodicInterval === 'number' &&
-      [0, 15, 30, 60].includes(value.periodicInterval)
-        ? value.periodicInterval
-        : undefined,
     customAuto: Object.keys(record(value.customAuto)).length
       ? record(value.customAuto)
       : undefined,

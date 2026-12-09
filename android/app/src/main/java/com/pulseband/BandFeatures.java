@@ -93,6 +93,7 @@ final class BandFeatures {
     m.putBoolean("bloodComponents", support.isSupportBloodComponent());
     m.putBoolean("bloodComponentsMeasure", support.isSupportBloodComponentDetect());
     m.putBoolean("bodyComposition", support.isSupportBodyComponent());
+    m.putInt("bandNameMaxBytes", support.getCPUType() == 1 ? 18 : 8);
     m.putBoolean("autoMonitoring", support.isSupportAutoMeasure());
     m.putBoolean("manualHistory", support.isSupportReadDeviceManual());
     m.putBoolean("workouts", support.isSupportSportModel());
@@ -194,6 +195,9 @@ final class BandFeatures {
       VPOperateManager manager, String action, ReadableMap options, BandModule.FeatureRequest r) {
     capabilities(manager);
     switch (action) {
+      case "renameBand":
+        renameBand(options, r);
+        break;
       case "measure":
         measure(options.getString("kind"), r);
         break;
@@ -803,6 +807,11 @@ final class BandFeatures {
 
   private static WritableMap customEntry(EFunctionStatus status, boolean open) {
     WritableMap m = Arguments.createMap();
+    if (status == null || status == EFunctionStatus.UNKONW) {
+      m.putBoolean("known", false);
+      return m;
+    }
+    m.putBoolean("known", true);
     m.putBoolean("supported", status != null && status.isHaveFunction());
     m.putBoolean("enabled", status != null && status.isHaveFunction() && open);
     return m;
@@ -820,7 +829,8 @@ final class BandFeatures {
             d.getAutoTemperatureDetect() != null && d.getAutoTemperatureDetect().isOpen()));
     m.putMap(
         "stress",
-        customEntry(d.getStressDetect(), d.getStressDetect() != null && d.getStressDetect().isOpen()));
+        customEntry(
+            d.getStressDetect(), d.getStressDetect() != null && d.getStressDetect().isOpen()));
     m.putMap(
         "glucose",
         customEntry(
@@ -846,17 +856,23 @@ final class BandFeatures {
           data ->
               r.post(
                   () -> {
-                    if (data == null) {
+                    if (data == null || data.getStatus() == ECustomStatus.FAIL) {
                       r.reject("Band custom monitoring settings were not returned.");
                       return;
                     }
-                    customSetting = data;
-                    r.resolve(customMap(data));
+                    customSetting = AutoDetectState.merge(customSetting, data);
+                    r.resolve(customMap(customSetting));
                   }));
       return;
     }
     if (customSetting == null)
       throw new IllegalArgumentException("Read custom monitoring settings before editing.");
+    for (String key :
+        new String[] {"heart", "bp", "hrv", "temperature", "stress", "glucose", "bloodComponents"})
+      if (o.hasKey(key) && !AutoDetectState.supports(customSetting, key))
+        throw new IllegalArgumentException(
+            "Refresh band settings before changing this sensor; its current availability is not"
+                + " confirmed.");
     CustomSetting next = new CustomSetting(customSetting);
     if (o.hasKey("heart")
         && customSetting.getAutoHeartDetect() != null
@@ -942,11 +958,11 @@ final class BandFeatures {
                     return;
                   }
                   EAllSetStatus st = data.getOprateResult();
-                  if (o != null
-                      && (st == EAllSetStatus.OPEN_FAIL
-                          || st == EAllSetStatus.CLOSE_FAIL
-                          || st == EAllSetStatus.SETTING_FAIL
-                          || st == EAllSetStatus.UNSUPPORT)) {
+                  if (st == null
+                      || st == EAllSetStatus.OPEN_FAIL
+                      || st == EAllSetStatus.CLOSE_FAIL
+                      || st == EAllSetStatus.SETTING_FAIL
+                      || (o != null && st == EAllSetStatus.UNSUPPORT)) {
                     r.reject("Band did not confirm SpO2 auto-monitoring settings.");
                     return;
                   }
@@ -972,6 +988,53 @@ final class BandFeatures {
             endMinute,
             1,
             enabled ? 1 : 0));
+  }
+
+  private void renameBand(ReadableMap options, BandModule.FeatureRequest r) {
+    String name =
+        options.hasKey("name") && !options.isNull("name") ? options.getString("name").trim() : "";
+    int maxBytes = support.getCPUType() == 1 ? 18 : 8;
+    if (name.isEmpty()
+        || name.codePoints()
+            .anyMatch(c -> Character.isISOControl(c) || (c >= 0xD800 && c <= 0xDFFF)))
+      throw new IllegalArgumentException("Enter a band name without control characters.");
+    if (name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxBytes)
+      throw new IllegalArgumentException(
+          "This band allows at most " + maxBytes + " UTF-8 bytes. Use a shorter name.");
+    sdk.bleDeviceRename(
+        name,
+        new IDeviceRenameListener() {
+          @Override
+          public void onDeviceRenameSuccess(String confirmed) {
+            r.post(
+                () -> {
+                  if (confirmed == null || confirmed.trim().isEmpty()) {
+                    r.reject("The band did not confirm its new Bluetooth name.");
+                    return;
+                  }
+                  WritableMap value = Arguments.createMap();
+                  value.putString("bandName", confirmed);
+                  r.resolve(value);
+                });
+          }
+
+          @Override
+          public void onDeviceRenameFail(ERenameError error, String attempted) {
+            r.post(
+                () ->
+                    r.reject(
+                        error == ERenameError.LENGTH_1_8_ERROR
+                            ? "This band accepts names up to 8 UTF-8 bytes. Use a shorter name."
+                            : error == ERenameError.LENGTH_1_18_ERROR
+                                ? "This band accepts names up to 18 UTF-8 bytes. Use a shorter"
+                                    + " name."
+                                : error == ERenameError.LENGTH_0_ERROR
+                                    ? "Enter a band name."
+                                    : "The band did not accept the new Bluetooth name. Its firmware"
+                                        + " may not support renaming."));
+          }
+        },
+        r::write);
   }
 
   private void reminderSettings(ReadableMap o, BandModule.FeatureRequest r) {

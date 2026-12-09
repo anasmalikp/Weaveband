@@ -78,7 +78,7 @@ Each normal Gradle assemble, bundle, build, or install invocation reserves the n
 
 ## Validation and implementation
 
-TypeScript and 100 tests passed; ESLint has one existing shadowed-variable warning in `health.ts`. Coverage includes installed app versions, ECG recording, saved profile restoration, startup reconnection and failed-reconnect behavior, confirmed-setting merges, quiet refresh controls, no periodic history reads, battery estimation thresholds and charging resets, data filtering, settings result modals, workout transitions, units, navigation, and disconnect races. Android Keystore persistence and reconnection after a real process kill still require on-device testing. On-device battery estimates need real discharge observations; hardware readings and firmware-specific workout behavior remain subject to physical testing.
+TypeScript, ESLint, and 135 tests passed. Coverage includes installed app versions, ECG recording, saved profile restoration, reconnection, partial auto-detect replies, inline setting errors, band-name validation, manual check cancellation, ignored legacy foreground schedules, quiet refresh controls, battery estimation, data filtering, workout transitions, navigation, and disconnect races. Android Keystore persistence and reconnection after a real process kill still require on-device testing. Hardware readings and firmware-specific behavior remain subject to physical testing.
 
 React Native 0.88.1, React 19.3, TypeScript, and an Android Java bridge. BLE operations are serialized, bounded, and guarded against stale callbacks. The connection success illustration and workout animations are local React Native graphics; no embedded 3D model, sample data, account, analytics, or cloud health upload is included.
 
@@ -93,8 +93,24 @@ The launcher uses the app's navy, soft blue ring, and pulse mark. Adaptive layer
 
 ## Performance and APK size
 
+Run all checks is manual and can be stopped. The app no longer schedules foreground measurement batches; automatic sensor monitoring is configured on the band through the SDK. Auto-detect settings preserve confirmed values across partial replies, keep previously reported options visible, and show save results inline. A freshly unavailable option stays visible but disabled until the band reports it available again.
+
+Settings supports Bluetooth band renaming using the SDK's `bleDeviceRename`. Names are validated using the firmware's 8-byte or 18-byte UTF-8 limit and saved only after the band confirms success. Firmware may reject renaming; Bluetooth name caches may require a reconnect or rescan.
+
 Release builds produce a universal ARM phone APK and smaller standalone APKs for ARM64 and ARMv7. All contain the same app features, JavaScript bundle, and signing identity. Choose ARM64 for modern phones; use the universal file when the recipient's architecture is unknown. Emulator libraries are excluded from phone APKs. Architecture and ECG-library checks run before artifacts are published.
 
 Wireless installation selects the matching architecture-specific APK when it is at least as recent as the universal artifact, and otherwise falls back to universal. `PulseBand-latest.apk` remains the broadly compatible phone build.
 
 Goal rings use one static native Canvas view each instead of up to 180 tiny React views. Decorative tile breathing runs once after entering rather than indefinitely; read-only tiles do not run this animation. Touch feedback and entry animations remain native-driven, and decorative motion does not hold interaction handles. These changes remove unnecessary rendering work; RAM, startup, and battery improvements still require device profiling.
+
+## Insight interpretation
+
+Home insights explain main-sleep duration, movement relative to the saved step goal, and the context of pulse readings. Day labels are wellness heuristics rather than clinical assessments: an active step day starts at 75% of the personal goal, and low movement is below 25%. Pulse context requires at least four distinct, valid readings across two hours on the current local day; a manual burst cannot supply a daily average. A rise of 10 bpm against recent synced readings, or a synced adult average above 100 bpm, prompts higher-pulse context. Sparse records, future records, and old activity/pulse data do not establish today's pattern. The displayed average describes synced samples, not continuous all-day monitoring or a verified resting baseline.
+
+Sleep uses the longest session per recorded day, distinguishes a possible nap or partial night, accounts for the saved goal and age-specific general guidance, and asks for a recent sync when records are old. Short-main-sleep guidance explicitly asks users to include naps in the daily total. It does not infer sleep quality from duration.
+
+Heart-rate checks offer General, At rest, and Active contexts. Resting labels use the general adult 60-100 bpm reference, with no inference that a user is resting from pulse alone. Active labels require a saved adult age and use the approximate 220-minus-age estimate with 50%, 70%, and 85% boundaries. These estimates are not individualized safety limits. Adult ranges are not applied to a known child profile.
+
+Guidance sources, reviewed for this change:
+- [CDC: About Sleep](https://www.cdc.gov/sleep/about/)
+- [American Heart Association: Target Heart Rates](https://www.heart.org/en/healthy-living/exercise-and-physical-activity/fitness-basics/target-heart-rates)

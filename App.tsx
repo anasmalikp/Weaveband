@@ -37,6 +37,8 @@ import {
 import { batteryEstimate, type BatteryObservation } from './battery';
 import BandConnection from './BandConnection';
 import HeartHistoryCard from './HeartHistoryCard';
+import HeartRateContext from './HeartRateContext';
+import { validPulse, type HeartContext } from './heartRate';
 import HealthRestOverview from './HealthRestOverview';
 import ActivityDetails from './ActivityDetails';
 import SleepPresentation, { SleepPreview } from './SleepPresentation';
@@ -226,6 +228,7 @@ function Dashboard() {
   const [useCustomPassword, setUseCustomPassword] = useState(false);
   const [liveBattery, setBattery] = useState<Battery>();
   const [liveActivity, setActivity] = useState<Activity>();
+  const [activityAt, setActivityAt] = useState<number>();
   const [liveBpm, setBpm] = useState<number>();
   const [manualHeartAt, setManualHeartAt] = useState<number>();
   const [automaticHeart, setAutomaticHeart] = useState<AutomaticHeartState>({
@@ -236,6 +239,7 @@ function Dashboard() {
   const [liveSamples, setSamples] = useState<number[]>([]);
   const [measuring, setMeasuring] = useState(false);
   const [sensor, setSensor] = useState('Ready when you are');
+  const [heartContext, setHeartContext] = useState<HeartContext>('unknown');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [updated, setUpdated] = useState<string>();
@@ -281,19 +285,21 @@ function Dashboard() {
     .sort(
       (a, b) => a.dayOffset - b.dayOffset || b.totalMinutes - a.totalMinutes,
     )[0];
+  const profileAge = savedConfiguration.profile?.age;
+  const age = typeof profileAge === 'number' ? profileAge : undefined;
   const insights = healthInsights({
     activity,
-    bpm: useRecordedHeart ? undefined : bpm,
-    samples,
+    activityAt,
+    bpm,
+    pulseAt: useRecordedHeart ? recordedHeart.at : manualHeartAt,
+    samples: useRecordedHeart ? undefined : samples,
+    heartPoints: automaticHeart.points,
+    heartContext: useRecordedHeart ? 'unknown' : heartContext,
+    age,
     sleep,
     goals: goals,
     measurements: advancedReadings,
   });
-  if (useRecordedHeart)
-    insights.push({
-      title: `Latest recorded pulse: ${recordedHeart.bpm} bpm`,
-      detail: `Saved by your band at ${recordedHeart.clock}. Open Health to see the recorded readings.`,
-    });
   useEffect(() => {
     setScrubbingHeart(false);
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -341,10 +347,12 @@ function Dashboard() {
           setMeasuring(false);
           setBattery(undefined);
           setActivity(undefined);
+          setActivityAt(undefined);
           setSleep(undefined);
           setBpm(undefined);
           setManualHeartAt(undefined);
           setSamples([]);
+          setHeartContext('unknown');
           setUpdated(undefined);
         }
       }
@@ -376,7 +384,7 @@ function Dashboard() {
       }
       if (event.type === 'heart') {
         setSensor(statuses[event.status] ?? event.status);
-        if (event.bpm > 0 && event.status === 'STATE_HEART_NORMAL') {
+        if (validPulse(event.bpm) && event.status === 'STATE_HEART_NORMAL') {
           setBpm(event.bpm);
           setManualHeartAt(Date.now());
           setSamples(previous => [...previous.slice(-23), event.bpm]);
@@ -454,6 +462,7 @@ function Dashboard() {
     const nextActivity = await band.readActivity();
     if (token !== session.current) return;
     setActivity(nextActivity);
+    setActivityAt(Date.now());
     setUpdated(
       new Date().toLocaleTimeString([], {
         hour: '2-digit',
@@ -934,7 +943,9 @@ function Dashboard() {
             >
               <Text style={s.cardTitle}>Health insights</Text>
               <Text style={s.caption}>
-                {'Based on readings received in this session'}
+                {
+                  'Guidance from your goals and synced readings · day labels are estimates'
+                }
               </Text>
               {insights.map(insight => (
                 <View key={insight.title} style={s.insight}>
@@ -1117,6 +1128,14 @@ function Dashboard() {
                   <Text style={s.unit}>bpm</Text>
                   {measuring && <Text style={s.accentSmall}>● LIVE</Text>}
                 </View>
+                <HeartRateContext
+                  bpm={bpm}
+                  age={age}
+                  context={useRecordedHeart ? 'unknown' : heartContext}
+                  onChange={setHeartContext}
+                  colors={colors}
+                  selectable={connected && !useRecordedHeart}
+                />
                 <View style={s.chart}>
                   {samples.length ? (
                     samples.map((value, i) => (

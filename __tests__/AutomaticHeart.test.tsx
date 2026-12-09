@@ -129,6 +129,7 @@ test('opening Health reuses the completed overview transfer', async () => {
   expect(api.deviceCommand.mock.calls.map(call => call[0])).toEqual([
     'readAuto',
     'heartHistory',
+    'dailyHistory',
   ]);
 });
 

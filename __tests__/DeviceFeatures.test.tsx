@@ -4,6 +4,7 @@ import {
   NativeModules,
   Text,
   TextInput,
+  Modal,
 } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import { lightColors } from '../theme';
@@ -681,7 +682,42 @@ test('shows app version in settings', async () => {
   expect(text()).toContain('1.1.7 (9)');
 });
 
-test('shows saved previous readings when disconnected and runs periodic checks', async () => {
+test('Health shows glucose and cholesterol once across overlapping saved snapshots', async () => {
+  const snapshot = {
+    glucose: 5.6,
+    bloodComponents: { tCHO: 5.2, glucose: 5.6 },
+    bodyComponent: { bMI: 22 },
+    recordedAt: 1700000000000,
+  };
+  await act(async () =>
+    screen.update(
+      <DeviceFeatures
+        connected={false}
+        disabled={false}
+        colors={lightColors}
+        page="Health"
+        savedSettings={{
+          readings: {
+            glucose: snapshot,
+            bloodComponents: snapshot,
+            bodyComposition: snapshot,
+          },
+        }}
+        run={async (action: () => Promise<void>) => action()}
+      />,
+    ),
+  );
+  const labels = screen.root
+    .findAllByType(Text)
+    .map(node => node.props.children);
+  expect(labels.filter(label => label === 'Total cholesterol')).toHaveLength(1);
+  expect(labels.filter(label => label === 'Blood glucose')).toHaveLength(1);
+  expect(labels.filter(label => label === '5.6 mmol/L')).toHaveLength(1);
+  expect(labels.filter(label => label === '5.2 mmol/L')).toHaveLength(1);
+  expect(text()).toContain('BMI');
+});
+
+test('shows saved previous readings and runs a full check only on demand', async () => {
   const onSettingsChanged = jest.fn();
   mockAPI.getFeatures.mockResolvedValue({
     temperatureMeasure: true,
@@ -739,8 +775,9 @@ test('shows saved previous readings when disconnected and runs periodic checks',
     );
   });
 
-  await press('15 min');
-  expect(text()).toContain('Every 15 min');
+  expect(text()).not.toContain('Periodic monitoring');
+  expect(text()).not.toContain('15 min');
+  expect(text()).toContain('Automatic monitoring is handled by your band');
 
   await press('Run all checks now');
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('measure', {
@@ -823,6 +860,7 @@ test('reads and toggles band sensor auto-detect and SpO2 auto-detect in settings
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('setCustomAuto', {
     hrv: true,
   });
+  expect(screen.root.findAllByType(Modal)).toHaveLength(0);
 
   await press('Auto blood oxygen (SpO₂)');
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('setSpo2Auto', {
@@ -833,4 +871,140 @@ test('reads and toggles band sensor auto-detect and SpO2 auto-detect in settings
     endMinute: 59,
   });
   expect(onSettingsChanged).toHaveBeenCalled();
+});
+
+test('legacy app schedules never run checks in the foreground', async () => {
+  jest.useFakeTimers();
+  try {
+    await act(async () =>
+      screen.update(
+        <DeviceFeatures
+          connected
+          disabled={false}
+          colors={lightColors}
+          page="Health"
+          savedSettings={{ ...{ periodicInterval: 15 } }}
+          run={async (action: () => Promise<void>) => action()}
+        />,
+      ),
+    );
+    mockAPI.deviceCommand.mockClear();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    });
+    expect(
+      mockAPI.deviceCommand.mock.calls.filter(call => call[0] === 'measure'),
+    ).toHaveLength(0);
+    expect(text()).not.toContain('15 min');
+    expect(text()).toContain('Run all checks now');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('auto-detect rows survive partial reads and errors stay inline without a modal', async () => {
+  const saved = {
+    customAuto: {
+      heart: { supported: true, enabled: false },
+      hrv: { supported: true, enabled: true },
+    },
+  };
+  mockAPI.deviceCommand.mockImplementation(async action =>
+    action === 'readCustomAuto'
+      ? { heart: { supported: true, enabled: false } }
+      : null,
+  );
+  await act(async () =>
+    screen.update(
+      <DeviceFeatures
+        connected
+        disabled={false}
+        colors={lightColors}
+        page="Settings"
+        savedSettings={saved}
+        onRefreshReady={registerRefresh}
+        run={async (action: () => Promise<void>) => action()}
+        settingsKey="band-a"
+      />,
+    ),
+  );
+  await pullFeatures();
+  expect(text()).toContain('Auto HRV');
+  mockAPI.deviceCommand.mockRejectedValueOnce(
+    new Error('Band rejected this change'),
+  );
+  await press('Auto heart rate');
+  expect(text()).toContain('Band rejected this change');
+  expect(control('Auto heart rate').props.accessibilityState.checked).toBe(
+    false,
+  );
+  expect(screen.root.findAllByType(Modal)).toHaveLength(0);
+  await act(async () =>
+    screen.update(
+      <DeviceFeatures
+        connected
+        disabled={false}
+        colors={lightColors}
+        page="Settings"
+        run={async (action: () => Promise<void>) => action()}
+        settingsKey="band-b"
+      />,
+    ),
+  );
+  expect(text()).not.toContain('Auto HRV');
+});
+
+test('stopping a manual full check prevents the remaining measurements', async () => {
+  mockAPI.getFeatures.mockResolvedValue({
+    temperatureMeasure: true,
+    oxygen: true,
+  });
+  await act(async () => screen.update(<Harness connected={false} />));
+  await act(async () => screen.update(<Harness connected />));
+  let reject!: (error: unknown) => void;
+  mockAPI.deviceCommand.mockImplementation(action =>
+    action === 'measure'
+      ? new Promise((_, fail) => {
+          reject = fail;
+        })
+      : Promise.resolve(null),
+  );
+  mockAPI.cancelDeviceMeasurement.mockImplementation(async () =>
+    reject(Object.assign(new Error('Stopped'), { code: 'CANCELLED' })),
+  );
+  let pending!: Promise<void>;
+  await act(async () => {
+    pending = control('Run all checks now').props.onPress();
+  });
+  await press('Stop all checks');
+  await act(async () => {
+    await pending;
+  });
+  expect(
+    mockAPI.deviceCommand.mock.calls.filter(call => call[0] === 'measure'),
+  ).toHaveLength(1);
+  expect(text()).toContain('Run all checks now');
+});
+
+test('renaming is sent only when requested and saved only after confirmation', async () => {
+  mockAPI.deviceCommand.mockImplementation(async (action, options) =>
+    action === 'renameBand' ? { bandName: options.name } : null,
+  );
+  await press('Settings');
+  const input = screen.root.findByProps({
+    accessibilityLabel: 'New band name',
+  });
+  await act(async () => input.props.onChangeText('My Band'));
+  expect(
+    mockAPI.deviceCommand.mock.calls.some(call => call[0] === 'renameBand'),
+  ).toBe(false);
+  await press('Rename band');
+  expect(mockAPI.deviceCommand).toHaveBeenCalledWith('renameBand', {
+    name: 'My Band',
+  });
+  expect(
+    screen.root.findByProps({ accessibilityLabel: 'New band name' }).props
+      .value,
+  ).toBe('My Band');
+  expect(screen.root.findAllByType(Modal)).toHaveLength(0);
 });

@@ -1,5 +1,7 @@
 import {
   latestMetricReading,
+  measurementReading,
+  measurements,
   parseClock,
   readings,
   recordTime,
@@ -60,4 +62,61 @@ test('retains record dates and does not invent timestamps for undated data', () 
     '2026-12-02 10:30',
   );
   expect(recordTime({})).toBe('Time not supplied');
+});
+
+test('shared SDK snapshots show each metric only in its owning section', () => {
+  const snapshot = {
+    glucose: 5.6,
+    bloodGlucose: 5.6,
+    oxygen: 98,
+    bloodComponents: { tCHO: 5.2, hDL: 1.3, glucose: 5.6 },
+    bodyComponent: { bMI: 22, bodyFatRate: 18 },
+    recordedAt: 2000,
+  };
+  const records = {
+    oxygen: snapshot,
+    glucose: snapshot,
+    bloodComponents: snapshot,
+    bodyComposition: snapshot,
+  };
+  const labels = measurements.flatMap(
+    item =>
+      measurementReading(records, item.key)?.rows.map(row => row.label) ?? [],
+  );
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      'Blood glucose',
+      'Total cholesterol',
+      'HDL',
+      'BMI',
+      'Body fat',
+      'Blood oxygen',
+    ]),
+  );
+  expect(new Set(labels).size).toBe(labels.length);
+  expect(
+    measurementReading(records, 'bloodComponents')?.rows.map(row => row.label),
+  ).not.toContain('Blood glucose');
+});
+
+test('keeps the newest valid reading and its timestamp when it arrives in another metric snapshot', () => {
+  const newer = {
+    bloodComponents: { bloodGlucoseValue: 6.1, tCHO: 4.9 },
+    recordedAt: 2000,
+    source: 'recorded',
+  };
+  const result = measurementReading(
+    { glucose: { glucose: 5.5, recordedAt: 1000 }, bloodComponents: newer },
+    'glucose',
+  );
+  expect(result?.rows).toEqual([
+    { label: 'Blood glucose', value: '6.1 mmol/L' },
+  ]);
+  expect(result?.record).toBe(newer);
+  expect(
+    measurementReading(
+      { glucose: { glucose: 0, glucoseRisk: 'HIGH_RISK' } },
+      'glucose',
+    )?.rows,
+  ).toEqual([{ label: 'Glucose risk reported by band', value: 'High risk' }]);
 });

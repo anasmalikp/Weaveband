@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "android": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Mode install",
-    "lint": "eslint appVersion.ts App.tsx ActivityDetails.tsx EcgScreen.tsx EcgWaveform.tsx ecg.ts useEcg.ts DeviceFeatures.tsx WheelPicker.tsx UiGraphics.tsx ProgressRing.tsx ResultModal.tsx BandConnection.tsx HeartHistoryCard.tsx HealthRestOverview.tsx SleepPresentation.tsx heartHistory.ts WorkoutMotion.tsx WorkoutsScreen.tsx workouts.ts useWorkouts.ts battery.ts savedSettings.ts health.ts insights.ts theme.ts sleep.ts __tests__",
+    "lint": "eslint appVersion.ts App.tsx ActivityDetails.tsx EcgScreen.tsx EcgWaveform.tsx ecg.ts useEcg.ts DeviceFeatures.tsx autoDetect.ts bandName.ts RenameBand.tsx WheelPicker.tsx UiGraphics.tsx ProgressRing.tsx ResultModal.tsx BandConnection.tsx HeartHistoryCard.tsx HeartRateContext.tsx heartRate.ts HealthRestOverview.tsx SleepPresentation.tsx heartHistory.ts WorkoutMotion.tsx WorkoutsScreen.tsx workouts.ts useWorkouts.ts battery.ts savedSettings.ts health.ts insights.ts theme.ts sleep.ts __tests__",
     "start": "react-native start",
     "test": "jest",
     "typecheck": "tsc --noEmit",

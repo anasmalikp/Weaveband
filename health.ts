@@ -118,6 +118,56 @@ export function friendly(value: unknown): string {
     .toLowerCase()
     .replace(/^\w/, c => c.toUpperCase());
 }
+
+type MeasurementKind = (typeof measurements)[number]['key'];
+const measurementFields: Record<MeasurementKind, readonly string[]> = {
+  temperature: ['temperature', 'surfaceTemperature'],
+  hrv: ['hrv'],
+  oxygen: ['oxygen'],
+  bloodPressure: ['systolic', 'diastolic'],
+  stress: ['stress'],
+  glucose: ['glucose'],
+  bloodComponents: ['uricAcid', 'tCHO', 'tAG', 'hDL', 'lDL'],
+  bodyComposition: [
+    'bMI',
+    'bodyFatRate',
+    'fatRate',
+    'fFM',
+    'muscleRate',
+    'muscleMass',
+    'subcutaneousFat',
+    'bodyWater',
+    'waterContent',
+    'skeletalMuscleRate',
+    'boneMass',
+    'proteinProportion',
+    'proteinMass',
+    'basalMetabolicRate',
+  ],
+};
+
+/** Shared SDK snapshots can contain every metric. Display each in its owning section. */
+export function measurementReading(
+  records: Record<string, DeviceRecord>,
+  kind: MeasurementKind,
+): { record: DeviceRecord; rows: ReturnType<typeof readings> } | undefined {
+  const labels = new Set(measurementFields[kind].map(key => fields[key][0]));
+  if (kind === 'glucose') labels.add('Glucose risk reported by band');
+  const timestamp = (record: DeviceRecord) =>
+    typeof record.recordedAt === 'number' && Number.isFinite(record.recordedAt)
+      ? record.recordedAt
+      : 0;
+  const candidates = Object.entries(records).sort(
+    ([aKind, a], [bKind, b]) =>
+      timestamp(b) - timestamp(a) ||
+      Number(bKind === kind) - Number(aKind === kind),
+  );
+  for (const [, record] of candidates) {
+    const rows = readings(record).filter(row => labels.has(row.label));
+    if (rows.length) return { record, rows };
+  }
+  return undefined;
+}
 export function clock(minute: number) {
   return `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(
     minute % 60,
@@ -161,7 +211,10 @@ export type HistoryMetricKind =
   | 'glucose'
   | 'bloodComponents';
 
-function hasValidMetric(values: DeviceRecord | undefined, kind: HistoryMetricKind) {
+function hasValidMetric(
+  values: DeviceRecord | undefined,
+  kind: HistoryMetricKind,
+) {
   if (!values) return false;
   if (kind === 'bloodPressure') {
     const sys = values.systolic;
@@ -179,10 +232,18 @@ function hasValidMetric(values: DeviceRecord | undefined, kind: HistoryMetricKin
   }
   if (kind === 'bloodComponents') {
     const nested = values.bloodComponents;
-    return Boolean(nested && typeof nested === 'object' && !Array.isArray(nested));
+    return Boolean(
+      nested && typeof nested === 'object' && !Array.isArray(nested),
+    );
   }
   const max =
-    kind === 'hrv' ? 254 : kind === 'oxygen' || kind === 'stress' ? 100 : kind === 'glucose' ? 100 : 60;
+    kind === 'hrv'
+      ? 254
+      : kind === 'oxygen' || kind === 'stress'
+      ? 100
+      : kind === 'glucose'
+      ? 100
+      : 60;
   const reading = values[kind];
   return (
     typeof reading === 'number' &&

@@ -182,9 +182,22 @@ final class BandPreferences {
     if (section != null) {
       if (result instanceof ReadableArray)
         settings.put(section, new JSONArray(((ReadableArray) result).toArrayList()));
-      else if (result instanceof ReadableMap)
-        settings.put(section, new JSONObject(((ReadableMap) result).toHashMap()));
-      else return;
+      else if (result instanceof ReadableMap) {
+        JSONObject incoming = new JSONObject(((ReadableMap) result).toHashMap());
+        if (section.equals("customAuto")) {
+          JSONObject merged = settings.optJSONObject(section);
+          if (merged == null) merged = new JSONObject();
+          Iterator<String> keys = incoming.keys();
+          while (keys.hasNext()) {
+            String key = keys.next();
+            JSONObject entry = incoming.optJSONObject(key);
+            if (entry != null) merged.put(key, mergeAutoEntry(merged.optJSONObject(key), entry));
+          }
+          settings.put(section, merged);
+        } else if (section.equals("spo2Auto")) {
+          settings.put(section, mergeAutoEntry(settings.optJSONObject(section), incoming));
+        } else settings.put(section, incoming);
+      } else return;
       writes.remove(override);
     } else if (action.equals("measure")
         && options != null
@@ -192,9 +205,10 @@ final class BandPreferences {
         && result instanceof ReadableMap) {
       JSONObject readings = settings.optJSONObject("readings");
       if (readings == null) readings = new JSONObject();
-      readings.put(
-          options.getString("kind"), new JSONObject(((ReadableMap) result).toHashMap()));
+      readings.put(options.getString("kind"), new JSONObject(((ReadableMap) result).toHashMap()));
       settings.put("readings", readings);
+    } else if (action.equals("renameBand") && result instanceof ReadableMap) {
+      settings.put("bandName", ((ReadableMap) result).getString("bandName"));
     } else if (action.equals("profile")) {
       settings.put("profile", new JSONObject(options.toHashMap()));
     } else {
@@ -215,6 +229,25 @@ final class BandPreferences {
     settings.put("writes", writes);
     data.put("settings", settings);
     write(mac, data);
+  }
+
+  private static JSONObject mergeAutoEntry(JSONObject previous, JSONObject incoming)
+      throws JSONException {
+    if (!incoming.optBoolean("known", true) || !incoming.has("supported"))
+      return previous == null ? incoming : previous;
+    if (previous != null && previous.optBoolean("supported") && !incoming.optBoolean("supported")) {
+      previous.put("available", false);
+      return previous;
+    }
+    JSONObject merged = previous == null ? new JSONObject() : new JSONObject(previous.toString());
+    Iterator<String> keys = incoming.keys();
+    while (keys.hasNext()) {
+      String key = keys.next();
+      merged.put(key, incoming.get(key));
+    }
+    merged.put(
+        "available", incoming.optBoolean("supported") && incoming.optBoolean("available", true));
+    return merged;
   }
 
   private static Map<String, Object> objectMap(JSONObject object) throws JSONException {
