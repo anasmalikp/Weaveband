@@ -4,6 +4,7 @@ import {
   sleepSegments,
   sleepWindowMinutes,
   sleepPeriodData,
+  sleepScore,
   type SleepRecord,
 } from '../sleep';
 test('formats sleep minutes without treating minutes as decimal hours', () => {
@@ -105,4 +106,32 @@ test('keeps separate sessions on the same day, newest first', () => {
     'yesterday',
   ]);
   expect(sessions[0].id).toBe('yesterday');
+});
+
+test('computes sleep score from duration, deep ratio, awakenings, and band quality', () => {
+  expect(sleepScore(undefined)).toBeUndefined();
+  expect(sleepScore(sleepRecord({ totalMinutes: 0 }))).toBeUndefined();
+  const optimal = sleepScore(
+    sleepRecord({
+      totalMinutes: 480,
+      deepMinutes: 110,
+      wakeCount: 0,
+      quality: 5,
+    }),
+    480,
+  );
+  expect(optimal?.score).toBe(100);
+  expect(optimal?.label).toBe('Optimal');
+
+  const low = sleepScore(
+    sleepRecord({
+      totalMinutes: 180,
+      deepMinutes: 10,
+      wakeCount: 5,
+      quality: 1,
+    }),
+    480,
+  );
+  expect(low?.score).toBeLessThan(50);
+  expect(low?.label).toBe('Low');
 });

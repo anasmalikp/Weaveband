@@ -1,6 +1,58 @@
 import type { DeviceRecord } from './health';
 
 export type HeartPoint = { at: number; bpm: number; clock: string };
+export type HeartHour = HeartPoint & {
+  low: number;
+  high: number;
+  count: number;
+};
+export function dailyHeartSummary(points: HeartPoint[], now = new Date()) {
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const end = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+  ).getTime();
+  const today = points.filter(
+    point =>
+      point.at >= start &&
+      point.at < end &&
+      Number.isFinite(point.bpm) &&
+      point.bpm > 0 &&
+      point.bpm < 255,
+  );
+  const hours = new Map<number, HeartPoint[]>();
+  for (const point of today) {
+    const hour = new Date(point.at).getHours();
+    hours.set(hour, [...(hours.get(hour) ?? []), point]);
+  }
+  const summary: HeartHour[] = [...hours.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([hour, samples]) => ({
+      at: new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate(),
+        hour,
+        30,
+      ).getTime(),
+      clock: `${String(hour).padStart(2, '0')}:00 – ${String(hour + 1).padStart(
+        2,
+        '0',
+      )}:00`,
+      bpm: Math.round(
+        samples.reduce((total, point) => total + point.bpm, 0) / samples.length,
+      ),
+      low: Math.min(...samples.map(point => point.bpm)),
+      high: Math.max(...samples.map(point => point.bpm)),
+      count: samples.length,
+    }));
+  return { start, end, today, summary };
+}
 export type AutomaticHeartState = {
   points: HeartPoint[];
   monitoring?: DeviceRecord;

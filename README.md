@@ -4,25 +4,37 @@ A React Native Android companion for the connected fitness band. Dark mode uses 
 
 ## Current refresh behavior
 
-- Connecting loads the initial battery/activity readings and saved heart-rate/sleep data.
-- Pull down on a screen to refresh. There is no recurring band polling or foreground-return refresh timer.
-- Refresh uses a separate, serialized read queue. Existing data stays visible, and normal buttons do not dim or show a global loading state while reads run. The pull indicator shows progress.
+- App-open restores encrypted local health readings before reconnecting. Returning to the foreground, authenticated reconnect, and dashboard pull all use one shared sync flow.
+- Follow-up syncs use verified SDK selected-day reads with overlap; first syncs and long gaps merge full batches. There is no recurring health-polling timer.
+- Sync uses the same serialized BLE queue as user commands. Existing data stays visible during failures; status and the last successful sync time are shown, and the pull indicator stops on completion, failure, disconnect or timeout.
 - Settings and workout records load once when first opened, then update on pull-to-refresh. Live workout reports still arrive directly from the band.
 - Long history reads yield to an active workout. User commands and reads share a queue to prevent overlapping SDK operations.
 
-Home puts daily goal rings first, followed by grouped Activity and Health & rest summaries and band controls. The steps goal and Activity panel open Activity details; the sleep goal and latest-sleep tile open Sleep; the pulse tile opens focused Heart rate details. Interactive summaries have explicit View details cues and press feedback. Goal rings use targets explicitly saved in Settings. Back returns to the previous page and retains its scroll position. Disconnected Home shows a connection action rather than empty statistic cards.
+Home puts daily goal rings first, followed by grouped Activity and Health & rest summaries and band controls. The steps goal and Activity panel open Activity details; the sleep goal and latest-sleep tile open Sleep; the pulse tile opens focused Heart rate details. Interactive summaries have explicit View details cues and press feedback. Goal rings use targets explicitly saved in Settings. Back returns to the previous page and retains its scroll position. Disconnected Home keeps saved readings visible alongside a connection action.
+
+## Band controls and calibration
+
+Home shows the confirmed band name in its header and a dedicated battery card with a native progress ring, charging/low-battery state, saved-reading context and the existing evidence-based discharge estimate. Rename now persists the SDK-confirmed name, updates Home immediately, and displays a success modal. Quiet history sync yields between transfers for interactive band actions.
+
+Step calibration accepts either an already-adjusted app count or a raw band count from the same comparison walk. It computes a precise multiplier without rewriting raw records, and the home-screen widget uses that same multiplier. The 0.627× quick choice corresponds to an adjusted app count of 122 versus a reference count of 90 with the previous 0.85× factor. A multiplier cannot change the firmware's step-detection algorithm or guarantee agreement across different activities.
+
+Explicit Disconnect cancels the app's current transfer, disables automatic reconnect, invokes the vendor BLE and classic Bluetooth disconnect/unpair paths, and checks Android's connection/bond state. Some Android builds require manual unpairing; a Bluetooth settings action is shown when release cannot be confirmed. Other Bluetooth devices are untouched. These changes were built without running tests or physical-device checks.
+
+## Android home-screen widget
+
+Settings → About PulseBand → Add home screen widget opens the launcher's pin flow where supported. You can also long-press the Android home screen, open Widgets, and choose PulseBand daily overview. The resizable widget shows saved steps, the latest recorded pulse for the day, recent sleep, goal rings and the last sync time. Tapping opens the app. It reads the existing encrypted cache and updates after app sync; it does not start its own BLE scheduler. This UI/widget change was built without running tests or device checks, as requested.
 
 ## Battery-life estimate
 
-Battery percentages and observation times are stored locally per band, capped at 96 observations from the recent seven days. Health history remains in memory.
+Battery percentages and observation times are stored locally per band, capped at 96 observations from the recent seven days. Health history is now saved in an encrypted per-band cache with atomic batch checkpoints. See [BLE sync implementation and verification](docs/BLE_SYNC.md) for exact SDK APIs, firmware findings, capability limits and background behavior.
 
 Remaining hours = current percentage * observed discharge hours / percentage points consumed. An estimate requires at least two hours and a 3% decrease within the current observed discharge segment. Until then, the app shows Learning battery life. Charging, a percentage increase, or a backwards clock change restarts the segment. Level-only battery reports are not treated as percentages. Runtime varies with use, and charging between observations can reduce accuracy.
 
 ## Health and settings
 
-The Heart & circulation card includes manual spot checks and recorded heart-rate history. Tap or slide horizontally across Recorded readings to highlight a saved point and see its bpm, date, and time; its position reflects the actual timestamp, including gaps. Vertical gestures continue to scroll the page, and the selected point remains after release. Screen readers have next/previous recording actions. Individual record rows stay collapsed by default. Invalid values and duplicate timestamps are omitted. Monitoring settings are read without enabling or changing monitoring. The band continues its configured recording independently of the app; pull-to-refresh retrieves records saved on the band.
+The Heart & circulation card includes manual spot checks and recorded heart-rate history. Slide across Daily heart rate to explore hourly averages and ranges for today. The graph draws at most 24 hourly range pills and leaves gaps for missing readings. Vertical gestures continue to scroll the page, and the selected point remains after release. Screen readers have next/previous recording actions. Individual record rows are omitted from this summary. Invalid values and duplicate timestamps are omitted. Monitoring settings are read without enabling or changing monitoring. The band continues its configured recording independently of the app; pull-to-refresh retrieves records saved on the band.
 
-Rest & recovery includes a compact sleep preview. Open View details for a dedicated Sleep page with D/W/M/6M periods, time-in-bed and time-asleep summaries, and a connected stage timeline. Precision curves use the SDK's one-minute deep/light/REM/restless/awake codes; standard curves use five-minute light/deep/awake codes. Light remains labeled Light, and missing stage sequences or REM are left unreported. Period charts use only synced records, leave gaps for missing dates, and average over recorded dates rather than filling missing days with zero. Time in bed is the recorded start-to-end window. Each saved session can be selected separately; the app does not fabricate longer history or health scores.
+Rest & recovery includes a compact sleep preview. Open View details for a dedicated Sleep page with Day/Week periods limited to the most recent seven days, time-in-bed and time-asleep summaries, and a connected stage timeline. Precision curves use the SDK's one-minute deep/light/REM/restless/awake codes; standard curves use five-minute light/deep/awake codes. Light remains labeled Light, and missing stage sequences or REM are left unreported. Period charts use only synced records, leave gaps for missing dates, and average over recorded dates rather than filling missing days with zero. Time in bed is the recorded start-to-end window. Each saved session can be selected separately; the app does not fabricate longer history or health scores.
 
 Settings includes supported monitoring, reminders, alerts, and profile/goals. Height and weight use wheels; the sleep goal uses hh:mm and is saved as total minutes. Confirmed writes show a themed success modal. Validation, rejected changes, and save-success/read-failure outcomes have distinct messages. Capabilities are read on connection, so unsupported controls stay hidden.
 
@@ -66,7 +78,7 @@ Installable copy: `artifacts/PulseBand-latest.apk`, plus a versioned copy. The o
 .tooling\android-sdk\platform-tools\adb.exe -d install -r artifacts/PulseBand-latest.apk
 ```
 
-The release bundles JavaScript and needs no Metro server. Local builds use the supplied development signing key. For emulator builds, use `npm.cmd run build:emulator`; the emulator APK is kept separately from the ARM phone APK.
+The release bundles JavaScript and needs no Metro server. Local builds use the supplied development signing key. Phone APKs contain ARM libraries and are not the x86_64 emulator build. Use `npm.cmd run build:emulator` for Android Studio x86_64 virtual devices, then install `artifacts/PulseBand-emulator-x86_64-latest.apk` (or its versioned equivalent). The emulator build includes the matching React Native, Hermes and ECG native libraries, and does not overwrite the phone APKs. `npm.cmd run emulator` installs this emulator artifact when you want to launch it locally.
 
 ### Wireless installation and versions
 
@@ -78,7 +90,9 @@ Each normal Gradle assemble, bundle, build, or install invocation reserves the n
 
 ## Validation and implementation
 
-TypeScript, ESLint, and 135 tests passed. Coverage includes installed app versions, ECG recording, saved profile restoration, reconnection, partial auto-detect replies, inline setting errors, band-name validation, manual check cancellation, ignored legacy foreground schedules, quiet refresh controls, battery estimation, data filtering, workout transitions, navigation, and disconnect races. Android Keystore persistence and reconnection after a real process kill still require on-device testing. Hardware readings and firmware-specific behavior remain subject to physical testing.
+Android build scripts now require successful TypeScript compilation before Gradle starts. The startup crash in 1.1.31/1.1.32 was an undefined theme variable in the Home header style; it is fixed in phone build 1.1.33. That update was installed over Wi-Fi and its running process, rendered Activity screen, band connection and successful sync were observed without fresh startup errors. The full test suite was not run for this fix.
+
+TypeScript, ESLint, and 152 tests passed. Coverage includes shared sync triggers, cache-first launch, incremental windows, full-batch upserts, transfer interruptions, disk failures, cancellation during storage, refresh cleanup, ECG recording, saved settings, reconnection, partial auto-detect replies, manual check cancellation, battery estimation, filtering, workouts and navigation. Physical offline-recording and locked-phone reconnect tests remain separate from automated checks; see the BLE sync verification record.
 
 React Native 0.88.1, React 19.3, TypeScript, and an Android Java bridge. BLE operations are serialized, bounded, and guarded against stale callbacks. The connection success illustration and workout animations are local React Native graphics; no embedded 3D model, sample data, account, analytics, or cloud health upload is included.
 
@@ -114,3 +128,7 @@ Heart-rate checks offer General, At rest, and Active contexts. Resting labels us
 Guidance sources, reviewed for this change:
 - [CDC: About Sleep](https://www.cdc.gov/sleep/about/)
 - [American Heart Association: Target Heart Rates](https://www.heart.org/en/healthy-living/exercise-and-physical-activity/fitness-basics/target-heart-rates)
+
+## Step validation
+
+Open Activity details and scroll to Step validation. Choose a counted walk, seated arm movements, or a still/repeat-read test. Let earlier steps settle, note the band display, then start. Count individual footfalls; after stopping, wait about ten seconds and finish. Enter the manually counted steps and optionally the increase on the band display. Fresh reads use the existing BLE queue and leave dashboard totals and calibration unchanged. Results include raw/display deltas, factor, firmware, calculation mode, timestamps and diagnostic axis values. Tests crossing midnight, a counter reset, band/firmware change or connection change are rejected or cancelled. Keep the Activity page open during a test; leaving it discards the unfinished interval. The latest 20 completed tests are stored encrypted per band on this phone and can be shared individually. No raw IMU streaming or firmware change is enabled.

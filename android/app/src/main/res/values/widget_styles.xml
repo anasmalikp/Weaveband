@@ -1,0 +1,19 @@
+<resources>
+    <string name="health_widget_name">Weave Band daily overview</string>
+    <string name="health_widget_description">Your saved steps, heart rate and sleep at a glance. Tap to open Weave Band.</string>
+    <style name="HealthWidgetValue">
+        <item name="android:textColor">#F4F6FA</item>
+        <item name="android:textSize">20sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+    <style name="HealthWidgetLabel">
+        <item name="android:textColor">#ACB4C3</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+    </style>
+</resources>

@@ -1,6 +1,7 @@
 export type DeviceRecord = Record<string, unknown>;
 export type Capabilities = Record<string, boolean | number>;
 export interface DeviceAPI {
+  requestHomeWidget?(): Promise<boolean>;
   getFeatures(): Promise<Capabilities>;
   deviceCommand(action: string, options: DeviceRecord): Promise<unknown>;
   cancelDeviceMeasurement(): Promise<void>;
@@ -48,10 +49,10 @@ const fields: Record<string, [string, string, number, number]> = {
   lowPressure: ['Diastolic', 'mmHg', 0, 200],
   highValue: ['Systolic', 'mmHg', 0, 300],
   lowValue: ['Diastolic', 'mmHg', 0, 200],
-  temperature: ['Temperature', '°C', 0, 60],
-  bodyTemperature: ['Temperature', '°C', 0, 60],
-  baseTemperature: ['Surface temperature', '°C', 0, 60],
-  surfaceTemperature: ['Surface temperature', '°C', 0, 60],
+  temperature: ['Body temperature', '°C', 0, 60],
+  bodyTemperature: ['Body temperature', '°C', 0, 60],
+  baseTemperature: ['Skin temperature', '°C', 0, 60],
+  surfaceTemperature: ['Skin temperature', '°C', 0, 60],
   glucose: ['Blood glucose', 'mmol/L', 0, 100],
   bloodGlucoseValue: ['Blood glucose', 'mmol/L', 0, 100],
   bloodGlucose: ['Blood glucose', 'mmol/L', 0, 100],

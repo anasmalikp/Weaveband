@@ -1,4 +1,4 @@
-﻿export type SleepRecord = {
+export type SleepRecord = {
   id: string;
   date: string;
   dayOffset: number;
@@ -94,10 +94,20 @@ export function sleepWindowMinutes(record?: SleepRecord): number | undefined {
   return span > 0 ? span : undefined;
 }
 
-export type SleepPeriod = 'D' | 'W' | 'M' | '6M';
+export type SleepPeriod = 'D' | 'W';
+export function recentSleepRecords(records: SleepRecord[], now = new Date()) {
+  const first = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return sortSleepRecords(
+    records.filter(record => {
+      const date = new Date(`${record.date}T12:00:00`);
+      return date >= first && date < end;
+    }),
+  );
+}
 export function sleepPeriodData(
   records: SleepRecord[],
-  period: SleepPeriod,
+  period: SleepPeriod | 'M' | '6M',
   selected?: SleepRecord,
 ) {
   const anchor = selected ?? records[0];
@@ -107,32 +117,23 @@ export function sleepPeriodData(
       '0',
     )}-${String(value.getDate()).padStart(2, '0')}`;
   const parsed =
-    anchor && /^\d{4}-\d{2}-\d{2}$/.test(anchor.date)
+    period !== 'D'
+      ? new Date()
+      : anchor && /^\d{4}-\d{2}-\d{2}$/.test(anchor.date)
       ? new Date(`${anchor.date}T12:00:00`)
       : undefined;
   if (
     !parsed ||
     Number.isNaN(parsed.getTime()) ||
-    dateKey(parsed) !== anchor?.date
+    (period === 'D' && dateKey(parsed) !== anchor?.date)
   )
     return [];
-  const length =
-    period === 'W' ? 7 : period === 'M' ? 30 : period === '6M' ? 6 : 1;
+  const length = period === 'D' ? 1 : 7;
   return Array.from({ length }, (_, index) => {
     const day = new Date(parsed);
-    if (period === '6M')
-      day.setFullYear(
-        parsed.getFullYear(),
-        parsed.getMonth() - (length - 1 - index),
-        1,
-      );
-    else day.setDate(parsed.getDate() - (length - 1 - index));
+    day.setDate(parsed.getDate() - (length - 1 - index));
     const key = dateKey(day);
-    const sessions = records.filter(record =>
-      period === '6M'
-        ? record.date.slice(0, 7) === key.slice(0, 7)
-        : record.date === key,
-    );
+    const sessions = records.filter(record => record.date === key);
     const days = new Set(sessions.map(record => record.date)).size;
     const total = sessions.reduce(
       (sum, record) => sum + record.totalMinutes,
@@ -144,11 +145,38 @@ export function sleepPeriodData(
       days,
       minutes: days ? total / days : undefined,
       label:
-        period === '6M'
-          ? day.toLocaleDateString(undefined, { month: 'short' })
-          : period === 'W'
+        period !== 'D'
           ? day.toLocaleDateString(undefined, { weekday: 'narrow' })
           : String(day.getDate()),
     };
   });
+}
+
+export function sleepScore(
+  record?: SleepRecord,
+  goalMinutes?: number,
+): { score: number; label: string } | undefined {
+  if (!record || !Number.isFinite(record.totalMinutes) || record.totalMinutes <= 0)
+    return undefined;
+  const target = goalMinutes && goalMinutes >= 60 ? goalMinutes : 480;
+  const durationPts = Math.min(45, (record.totalMinutes / target) * 45);
+  const deepRatio =
+    record.deepMinutes > 0 ? record.deepMinutes / record.totalMinutes : 0;
+  const deepPts =
+    record.deepMinutes > 0 ? Math.min(25, (deepRatio / 0.22) * 25) : 12;
+  const continuityPts = Math.max(0, 15 - Math.max(0, record.wakeCount) * 3);
+  const window = sleepWindowMinutes(record);
+  const qualityPts =
+    record.quality >= 1 && record.quality <= 5
+      ? (record.quality / 5) * 15
+      : window
+      ? Math.min(15, (record.totalMinutes / window) * 15)
+      : 10;
+  const score = Math.max(
+    1,
+    Math.min(100, Math.round(durationPts + deepPts + continuityPts + qualityPts)),
+  );
+  const label =
+    score >= 85 ? 'Optimal' : score >= 70 ? 'Good' : score >= 50 ? 'Fair' : 'Low';
+  return { score, label };
 }

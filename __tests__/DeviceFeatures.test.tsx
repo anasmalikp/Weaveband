@@ -873,6 +873,54 @@ test('reads and toggles band sensor auto-detect and SpO2 auto-detect in settings
   expect(onSettingsChanged).toHaveBeenCalled();
 });
 
+test('toggles phone call and message alerts in settings', async () => {
+  const onCallAlertsChange = jest.fn();
+  await act(async () => {
+    screen.update(
+      <DeviceFeatures
+        connected
+        disabled={false}
+        colors={lightColors}
+        page="Settings"
+        callAlerts={false}
+        onCallAlertsChange={onCallAlertsChange}
+        run={async (action: () => Promise<void>) => action()}
+      />,
+    );
+  });
+  expect(text()).toContain('Calls & notifications');
+  expect(text()).not.toContain('Test call alert');
+  await press('Alert band on calls & messages');
+  expect(onCallAlertsChange).toHaveBeenCalledWith(true);
+  expect(mockAPI.deviceCommand).toHaveBeenCalledWith('enableCallAlerts', {
+    enabled: true,
+  });
+});
+
+test('renders cycle calendar and dedicated reminders page', async () => {
+  mockAPI.getFeatures.mockResolvedValue({ women: true, reminders: true });
+  await act(async () => {
+    screen.update(
+      <DeviceFeatures
+        connected
+        disabled={false}
+        colors={lightColors}
+        page="Cycle"
+        run={async (action: () => Promise<void>) => action()}
+      />,
+    );
+  });
+  expect(text()).toContain('Menstrual phase');
+  expect(text()).toContain('Period');
+  expect(text()).toContain('Fertile');
+  expect(text()).toContain('Ovulation');
+  await press('Save cycle settings');
+  expect(mockAPI.deviceCommand).toHaveBeenCalledWith(
+    'setWomen',
+    expect.objectContaining({ period: 5, cycle: 28 }),
+  );
+});
+
 test('legacy app schedules never run checks in the foreground', async () => {
   jest.useFakeTimers();
   try {
@@ -986,11 +1034,12 @@ test('stopping a manual full check prevents the remaining measurements', async (
   expect(text()).toContain('Run all checks now');
 });
 
-test('renaming is sent only when requested and saved only after confirmation', async () => {
+test('renaming opens modal from settings and shows success after confirmation', async () => {
   mockAPI.deviceCommand.mockImplementation(async (action, options) =>
     action === 'renameBand' ? { bandName: options.name } : null,
   );
   await press('Settings');
+  await press('Band name: Fitness Band');
   const input = screen.root.findByProps({
     accessibilityLabel: 'New band name',
   });
@@ -1002,9 +1051,6 @@ test('renaming is sent only when requested and saved only after confirmation', a
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('renameBand', {
     name: 'My Band',
   });
-  expect(
-    screen.root.findByProps({ accessibilityLabel: 'New band name' }).props
-      .value,
-  ).toBe('My Band');
-  expect(screen.root.findAllByType(Modal)).toHaveLength(0);
+  expect(text()).toContain('My Band');
+  expect(text()).toContain('Band renamed');
 });

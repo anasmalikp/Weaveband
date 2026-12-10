@@ -4,7 +4,9 @@ import type { Palette } from './theme';
 import {
   formatDuration,
   formatSleepDate,
+  recentSleepRecords,
   sleepPeriodData,
+  sleepScore,
   sleepSegments,
   sleepWindowMinutes,
   type SleepPeriod,
@@ -39,7 +41,8 @@ export function SleepPreview({
   colors,
   open,
 }: Props & { open: () => void }) {
-  const latest = report?.records[0];
+  const latest = recentSleepRecords(report?.records ?? [])[0];
+  const latestScore = sleepScore(latest);
   return (
     <View style={s.section}>
       <View style={s.row}>
@@ -61,7 +64,7 @@ export function SleepPreview({
         {latest
           ? `${formatSleepDate(latest)} · ${latest.start ?? '—'} – ${
               latest.end ?? '—'
-            }`
+            }${latestScore ? ` · Score ${latestScore.score}/100` : ''}`
           : emptyMessage(report, connected)}
       </Text>
     </View>
@@ -196,10 +199,9 @@ export default function SleepPresentation({
   const [period, setPeriod] = useState<SleepPeriod>('D');
   const [selectedId, setSelectedId] = useState<string>();
   const [showInfo, setShowInfo] = useState(false);
-  const selected =
-    report?.records.find(record => record.id === selectedId) ??
-    report?.records[0];
-  const buckets = sleepPeriodData(report?.records ?? [], period, selected);
+  const recent = recentSleepRecords(report?.records ?? []);
+  const selected = recent.find(record => record.id === selectedId) ?? recent[0];
+  const buckets = sleepPeriodData(recent, period);
   const sessions = buckets.flatMap(bucket => bucket.sessions);
   const days = new Set(sessions.map(record => record.date)).size;
   const windows = sessions.map(sleepWindowMinutes);
@@ -216,6 +218,21 @@ export default function SleepPresentation({
       ? sessions.reduce((sum, record) => sum + record.totalMinutes, 0) / days
       : undefined;
   const segments = sleepSegments(selected);
+  const activeScore =
+    period === 'D'
+      ? sleepScore(selected, goalMinutes)
+      : (() => {
+          const scored = sessions
+            .map(item => sleepScore(item, goalMinutes)?.score)
+            .filter((v): v is number => v !== undefined);
+          if (!scored.length) return undefined;
+          const avg = Math.round(
+            scored.reduce((sum, v) => sum + v, 0) / scored.length,
+          );
+          const label =
+            avg >= 85 ? 'Optimal' : avg >= 70 ? 'Good' : avg >= 50 ? 'Fair' : 'Low';
+          return { score: avg, label };
+        })();
   const totals = stages.map(stage => {
     const minutes = segments
       .filter(segment => segment.stage === stage.key)
@@ -241,7 +258,7 @@ export default function SleepPresentation({
         ? formatSleepDate(selected)
         : 'Your sleep summary'
       : buckets.length
-      ? `${buckets[0].key} – ${selected?.date ?? buckets.at(-1)!.key}`
+      ? `${buckets[0].key} – ${buckets.at(-1)!.key}`
       : 'No synced history';
   const max = Math.max(480, ...buckets.map(bucket => bucket.minutes ?? 0));
   return (
@@ -267,19 +284,11 @@ export default function SleepPresentation({
         accessibilityRole="tablist"
         style={[s.periods, { backgroundColor: colors.secondary }]}
       >
-        {(['D', 'W', 'M', '6M'] as SleepPeriod[]).map(value => (
+        {(['D', 'W'] as SleepPeriod[]).map(value => (
           <Pressable
             key={value}
             accessibilityRole="tab"
-            accessibilityLabel={`Sleep ${
-              value === 'D'
-                ? 'day'
-                : value === 'W'
-                ? 'week'
-                : value === 'M'
-                ? 'month'
-                : 'six months'
-            }`}
+            accessibilityLabel={`Sleep ${value === 'D' ? 'day' : 'week'}`}
             accessibilityState={{ selected: period === value }}
             onPress={() => setPeriod(value)}
             style={[
@@ -287,7 +296,9 @@ export default function SleepPresentation({
               period === value && { backgroundColor: colors.inputBorder },
             ]}
           >
-            <Text style={[s.periodText, { color: colors.text }]}>{value}</Text>
+            <Text style={[s.periodText, { color: colors.text }]}>
+              {value === 'D' ? 'Day' : 'Week'}
+            </Text>
           </Pressable>
         ))}
       </View>
@@ -303,6 +314,19 @@ export default function SleepPresentation({
             {period === 'D' ? 'TIME ASLEEP' : 'AVG. TIME ASLEEP'}
           </Text>
           <Duration value={asleep} colors={colors} />
+        </View>
+        <View style={s.stat} testID="sleep-score-stat">
+          <Text style={[s.eyebrow, { color: colors.caption }]}>
+            {period === 'D' ? 'SLEEP SCORE' : 'AVG. SCORE'}
+          </Text>
+          <Text style={[s.duration, { color: colors.accent }]}>
+            {activeScore ? `${activeScore.score}` : '—'}
+            {activeScore && (
+              <Text style={[s.unit, { color: colors.caption }]}>
+                /100
+              </Text>
+            )}
+          </Text>
         </View>
         <Pressable
           accessibilityRole="button"
@@ -376,12 +400,10 @@ export default function SleepPresentation({
             testID="sleep-period-chart"
           >
             <Text style={[s.eyebrow, { color: colors.caption }]}>
-              {period === '6M'
-                ? 'AVERAGE SLEEP PER RECORDED DAY'
-                : 'TOTAL SLEEP PER DAY'}
+              TOTAL SLEEP PER DAY
             </Text>
             <View style={s.barArea}>
-              {buckets.map((bucket, index) => (
+              {buckets.map(bucket => (
                 <View
                   key={bucket.key}
                   style={s.barColumn}
@@ -415,9 +437,7 @@ export default function SleepPresentation({
                     )}
                   </View>
                   <Text style={[s.tick, { color: colors.caption }]}>
-                    {period !== 'M' || index % 7 === 0 || index === 29
-                      ? bucket.label
-                      : ''}
+                    {bucket.label}
                   </Text>
                 </View>
               ))}
@@ -438,12 +458,12 @@ export default function SleepPresentation({
           {emptyMessage(report, connected)}
         </Text>
       )}
-      {!!report?.records.length && (
+      {!!recent.length && (
         <View style={s.section}>
           <Text style={[s.heading, { color: colors.text }]}>
             Sleep sessions
           </Text>
-          {report.records.map(record => (
+          {recent.map(record => (
             <Pressable
               key={record.id}
               accessibilityRole="button"
@@ -472,13 +492,23 @@ export default function SleepPresentation({
                   {record.start ?? '—'} – {record.end ?? '—'}
                 </Text>
               </View>
-              <Text style={[s.body, { color: colors.text }]}>
-                {formatDuration(record.totalMinutes)}
-              </Text>
+              <View style={s.stat}>
+                <Text style={[s.body, { color: colors.text }]}>
+                  {formatDuration(record.totalMinutes)}
+                </Text>
+                {(() => {
+                  const sScore = sleepScore(record, goalMinutes);
+                  return sScore ? (
+                    <Text style={[s.body, { color: colors.accent }]}>
+                      Score {sScore.score} · {sScore.label}
+                    </Text>
+                  ) : null;
+                })()}
+              </View>
               <Text style={[s.link, { color: colors.accent }]}>›</Text>
             </Pressable>
           ))}
-          {report.truncated && (
+          {report?.truncated && (
             <Text style={[s.body, { color: colors.caption }]}>
               Showing the first 128 sessions returned by your band.
             </Text>

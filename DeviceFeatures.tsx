@@ -7,6 +7,7 @@ import React, {
 } from 'react';
 import {
   Animated,
+  Modal,
   NativeEventEmitter,
   NativeModules,
   Pressable,
@@ -19,6 +20,7 @@ import type { Palette } from './theme';
 import { installedAppVersion } from './appVersion';
 import { mergeAutoEntry, mergeCustomAuto } from './autoDetect';
 import RenameBand from './RenameBand';
+import CycleCalendar from './CycleCalendar';
 import WorkoutsScreen from './WorkoutsScreen';
 import EcgScreen from './EcgScreen';
 import { useEcg } from './useEcg';
@@ -30,6 +32,7 @@ import {
 } from './heartHistory';
 import type { WorkoutSummary } from './workouts';
 import type { SavedDeviceSettings } from './savedSettings';
+import type { UserProfile } from './cloudSync';
 import WheelPicker from './WheelPicker';
 import ResultModal, { type SaveFeedback } from './ResultModal';
 import { FitnessTile, tilePalette } from './UiGraphics';
@@ -49,6 +52,11 @@ import {
   type HistoryMetricKind,
 } from './health';
 type Props = {
+  currentBandName?: string;
+  onBandNameSaved?: (name: string) => void;
+  sharedHistory?: DeviceRecord[];
+  sharedSyncedAt?: number;
+  sharedCapabilities?: Capabilities;
   onOpenEcg?: () => void;
   onCancelReady?: (cancel?: () => Promise<void>) => void;
   heartContent?: React.ReactNode;
@@ -70,6 +78,10 @@ type Props = {
   onReadingsChange?: (records: Record<string, DeviceRecord>) => void;
   onMeasuringChange?: (kind: string) => void;
   onGoalsSaved?: (goals: { steps: number; sleep: number }) => void;
+  accountProfile?: UserProfile;
+  onProfileSaved?: (profile: UserProfile) => Promise<void> | void;
+  callAlerts?: boolean;
+  onCallAlertsChange?: (enabled: boolean) => Promise<void> | void;
   onAutomaticHeartChange?: (state: AutomaticHeartState) => void;
   onWorkoutChange?: (summary?: WorkoutSummary) => void;
   onWorkoutScreenChange?: (key: string) => void;
@@ -79,6 +91,8 @@ export type FeaturePage =
   | 'Health'
   | 'Workouts'
   | 'Settings'
+  | 'Reminders'
+  | 'Cycle'
   | 'Safety'
   | 'Heart monitoring'
   | 'Sleep'
@@ -100,6 +114,11 @@ const savedActions: Record<string, string> = {
   setSOSContact: 'SOS contact',
 };
 export default function DeviceFeatures({
+  currentBandName,
+  onBandNameSaved,
+  sharedHistory,
+  sharedSyncedAt,
+  sharedCapabilities,
   connected,
   disabled,
   colors,
@@ -119,12 +138,17 @@ export default function DeviceFeatures({
   onReadingsChange,
   onMeasuringChange,
   onGoalsSaved,
+  accountProfile,
+  onProfileSaved,
+  callAlerts = false,
+  onCallAlertsChange,
   onAutomaticHeartChange,
   onWorkoutChange,
   onWorkoutScreenChange,
   onWorkoutBackChange,
 }: Props) {
   const s = useMemo(() => styles(colors), [colors]);
+  const hasSharedSync = sharedHistory !== undefined;
   const [selectedTab, setTab] = useState<FeaturePage>('Health');
   const tab = page ?? selectedTab;
   const [caps, setCaps] = useState<Capabilities>({});
@@ -164,6 +188,14 @@ export default function DeviceFeatures({
   const [bandName, setBandName] = useState<string | undefined>(
     savedSettings?.bandName,
   );
+  const [renameOpen, setRenameOpen] = useState(false);
+  const displayBandName =
+    bandName ||
+    (currentBandName && currentBandName !== 'Fitness Band'
+      ? currentBandName
+      : undefined) ||
+    currentBandName ||
+    'Fitness Band';
   const [inlineStatus, setInlineStatus] = useState<{
     action: string;
     message: string;
@@ -191,6 +223,7 @@ export default function DeviceFeatures({
   const [reminders, setReminders] = useState<DeviceRecord[]>();
   const [alert, setAlert] = useState<DeviceRecord>();
   const [cycle, setCycle] = useState<DeviceRecord>();
+  const [notificationAccess, setNotificationAccess] = useState(false);
   const [contacts, setContacts] = useState<DeviceRecord[]>();
   const [events, setEvents] = useState<DeviceRecord[]>([]);
   const [location, setLocation] = useState<DeviceRecord>();
@@ -303,12 +336,14 @@ export default function DeviceFeatures({
     setChecking('');
     setCaps(savedCache.current?.capabilities ?? {});
     setCapError('');
-    setResults(savedCache.current?.readings ?? {});
+    if (!hasSharedSync) setResults(savedCache.current?.readings ?? {});
     setMetricErrors({});
     setMeasuring('');
     setAuto(savedCache.current?.monitoring);
-    setHeartPoints([]);
-    setHeartSyncedAt(undefined);
+    if (!hasSharedSync) {
+      setHeartPoints([]);
+      setHeartSyncedAt(undefined);
+    }
     setHeartSyncing(false);
     setHeartError('');
     setReminders(savedCache.current?.reminders);
@@ -333,7 +368,7 @@ export default function DeviceFeatures({
     return () => {
       epoch.current = session + 1;
     };
-  }, [connected]);
+  }, [connected, hasSharedSync]);
   useEffect(() => {
     if (!api) return;
     const subscription = new NativeEventEmitter(NativeModules.Band).addListener(
@@ -351,7 +386,13 @@ export default function DeviceFeatures({
         if (event.kind === 'location') setLocation(event.data);
         if (event.kind === 'sos')
           setNotice(
-            'SOS event received from band. PulseBand does not place emergency calls or upload location.',
+            'SOS event received from band. Weave Band does not place emergency calls or upload location.',
+          );
+        if (event.kind === 'buttonEvent')
+          setNotice(
+            `Band button triggered: ${String(
+              (event.data as DeviceRecord | undefined)?.action ?? 'event',
+            )}`,
           );
         if (event.kind === 'safetyEvent')
           setEvents(previous => [event.data, ...previous].slice(0, 100));
@@ -382,7 +423,15 @@ export default function DeviceFeatures({
         receive?.(value);
         if (savedActions[action]) {
           onSettingsChanged?.();
-          if (inline)
+          if (action === 'renameBand') {
+            const name = String((value as DeviceRecord).bandName);
+            setFeedback({
+              success: true,
+              title: 'Band renamed',
+              message: `Your band confirmed its new name: ${name}.`,
+              details: [{ label: 'Band name', value: name }],
+            });
+          } else if (inline)
             setInlineStatus({ action, message: 'Saved on your band.' });
           else showSaved(action, options);
         }
@@ -555,6 +604,37 @@ export default function DeviceFeatures({
       ),
     );
   const loadedPages = useRef(new Set<string>());
+  const sharedDevice = useRef(settingsKey);
+  useEffect(() => {
+    if (!sharedHistory) return;
+    const changedBand = sharedDevice.current !== settingsKey;
+    sharedDevice.current = settingsKey;
+    setHeartPoints(savedHeartPoints(sharedHistory));
+    setHeartSyncedAt(sharedSyncedAt);
+    if (sharedCapabilities) setCaps(sharedCapabilities);
+    setResults(previous => {
+      const next = changedBand
+        ? { ...savedCache.current?.readings }
+        : { ...previous };
+      for (const kind of [
+        'temperature',
+        'hrv',
+        'oxygen',
+        'bloodPressure',
+        'stress',
+        'glucose',
+        'bloodComponents',
+      ] as const) {
+        const latest = latestMetricReading(sharedHistory, kind);
+        if (
+          latest &&
+          Number(next[kind]?.recordedAt ?? 0) <= Number(latest.recordedAt)
+        )
+          next[kind] = latest;
+      }
+      return next;
+    });
+  }, [sharedHistory, sharedSyncedAt, sharedCapabilities, settingsKey]);
   const lastHistorySync = useRef(0);
   const automaticHistoryFailed = useRef(false);
   useEffect(() => {
@@ -608,7 +688,28 @@ export default function DeviceFeatures({
           }
           return;
         }
+        if (scope === 'page' && tab === 'Reminders') {
+          if (available.reminders === true) {
+            const value = await api.deviceCommand('readReminders', {});
+            if (session === epoch.current) setReminders(asRecords(value));
+          }
+          return;
+        }
+        if (scope === 'page' && tab === 'Cycle') {
+          if (available.women === true) {
+            const value = await api.deviceCommand('readWomen', {});
+            if (session === epoch.current)
+              setCycle((value as DeviceRecord) ?? {});
+          }
+          return;
+        }
         if (scope === 'page' && tab === 'Settings') {
+          NativeModules.Band?.isNotificationAccessEnabled?.()
+            .then((granted: boolean) => {
+              if (session === epoch.current)
+                setNotificationAccess(Boolean(granted));
+            })
+            .catch(() => {});
           for (const [cap, action, receive] of [
             [
               'reminders',
@@ -665,6 +766,7 @@ export default function DeviceFeatures({
           }
           return;
         }
+        if (sharedHistory) return;
         if (
           (scope === 'overview' || navigation) &&
           automaticHistoryFailed.current
@@ -1177,34 +1279,80 @@ export default function DeviceFeatures({
 
       {tab === 'Settings' && (
         <>
-          <View style={s.card}>
-            <RenameBand
-              key={settingsKey || 'band-name'}
-              name={bandName}
-              colors={colors}
-              maximumBytes={caps.bandNameMaxBytes === 18 ? 18 : 8}
-              disabled={locked}
-              status={
-                inlineStatus?.action === 'renameBand' ? inlineStatus : undefined
-              }
-              save={name =>
-                command(
-                  'renameBand',
-                  { name },
-                  value => {
-                    if (
-                      !value ||
-                      typeof value !== 'object' ||
-                      typeof (value as DeviceRecord).bandName !== 'string'
-                    )
-                      throw new Error('The band did not confirm its new name.');
-                    setBandName((value as DeviceRecord).bandName as string);
-                  },
-                  true,
-                )
-              }
-            />
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Band name: ${displayBandName}`}
+            testID="rename-band-row"
+            onPress={() => {
+              setInlineStatus(undefined);
+              setRenameOpen(true);
+            }}
+            style={[s.card, s.renameRowCard]}
+          >
+            <View style={s.renameRowCopy}>
+              <Text style={s.caption}>BAND NAME</Text>
+              <Text style={s.title} numberOfLines={1}>
+                {displayBandName}
+              </Text>
+              <Text style={s.muted}>Tap to rename your band</Text>
+            </View>
+            <Text style={s.renameChevron}>›</Text>
+          </Pressable>
+          {renameOpen && (
+            <Modal
+              visible
+              transparent
+              animationType="fade"
+              onRequestClose={() => setRenameOpen(false)}
+            >
+              <View style={s.modalBackdrop}>
+                <View style={[s.card, s.modalCard]}>
+                  <RenameBand
+                    key={settingsKey || 'band-name'}
+                    name={displayBandName}
+                    colors={colors}
+                    maximumBytes={caps.bandNameMaxBytes === 18 ? 18 : 8}
+                    disabled={locked}
+                    status={
+                      inlineStatus?.action === 'renameBand'
+                        ? inlineStatus
+                        : undefined
+                    }
+                    save={name =>
+                      command(
+                        'renameBand',
+                        { name },
+                        value => {
+                          if (
+                            !value ||
+                            typeof value !== 'object' ||
+                            typeof (value as DeviceRecord).bandName !== 'string'
+                          )
+                            throw new Error(
+                              'The band did not confirm its new name.',
+                            );
+                          const confirmed = (value as DeviceRecord)
+                            .bandName as string;
+                          setBandName(confirmed);
+                          onBandNameSaved?.(confirmed);
+                          setRenameOpen(false);
+                        },
+                        true,
+                      )
+                    }
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Cancel rename"
+                    onPress={() => setRenameOpen(false)}
+                    style={s.button}
+                  >
+                    <Text style={s.buttonText}>Cancel</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </Modal>
+          )}
           <View style={s.card}>
             <Text style={s.title}>Profile & goals</Text>
             <Text style={s.muted}>
@@ -1213,17 +1361,41 @@ export default function DeviceFeatures({
             </Text>
             <Profile
               key={settingsKey || 'profile'}
-              item={savedSettings?.profile ?? {}}
+              item={
+                savedSettings?.profile ??
+                (accountProfile as DeviceRecord | undefined) ??
+                {}
+              }
               colors={colors}
-              disabled={locked}
-              save={options =>
-                command('profile', options, () => {
+              disabled={connected ? locked : !onProfileSaved}
+              save={async options => {
+                const profilePayload: UserProfile = {
+                  height: Number(options.height),
+                  weight: Number(options.weight),
+                  age: Number(options.age),
+                  male: Boolean(options.male),
+                  steps: Number(options.steps),
+                  sleep: Number(options.sleep),
+                };
+                if (!connected) {
+                  await onProfileSaved?.(profilePayload);
                   onGoalsSaved?.({
                     steps: Number(options.steps),
                     sleep: Number(options.sleep),
                   });
-                })
-              }
+                  showSaved('profile', options);
+                  return;
+                }
+                await command('profile', options, () => {
+                  onGoalsSaved?.({
+                    steps: Number(options.steps),
+                    sleep: Number(options.sleep),
+                  });
+                  Promise.resolve(onProfileSaved?.(profilePayload)).catch(
+                    () => {},
+                  );
+                });
+              }}
             />
           </View>
           {(allowed('autoMonitoring') || (!connected && !!auto?.length)) && (
@@ -1306,31 +1478,6 @@ export default function DeviceFeatures({
               }
             />
           )}
-          {(allowed('reminders') || (!connected && !!reminders?.length)) && (
-            <View style={s.card}>
-              <Text style={s.title}>Reminders</Text>
-
-              {reminders?.length === 0 && (
-                <Text style={s.muted}>No configurable reminders returned.</Text>
-              )}
-              {reminders?.map(item => (
-                <Reminder
-                  key={String(item.remindType)}
-                  item={item}
-                  disabled={locked}
-                  colors={colors}
-                  save={options =>
-                    saveAndRead(
-                      'setReminder',
-                      options,
-                      'readReminders',
-                      setReminders,
-                    )
-                  }
-                />
-              ))}
-            </View>
-          )}
           {(allowed('heartAlert') || (!connected && !!alert)) && (
             <View style={s.card}>
               <Text style={s.title}>Heart-rate alerts</Text>
@@ -1345,20 +1492,6 @@ export default function DeviceFeatures({
                       if (value) setAlert(value as DeviceRecord);
                     })
                   }
-                />
-              )}
-            </View>
-          )}
-          {(allowed('women') || (!connected && !!cycle)) && (
-            <View style={s.card}>
-              <Text style={s.title}>Menstrual cycle</Text>
-
-              {cycle && (
-                <Cycle
-                  item={cycle}
-                  colors={colors}
-                  disabled={locked}
-                  save={options => command('setWomen', options)}
                 />
               )}
             </View>
@@ -1384,14 +1517,130 @@ export default function DeviceFeatures({
               )}
             </View>
           )}
+          <View style={s.card} testID="call-alerts-card">
+            <Text style={s.title}>Calls & notifications</Text>
+            <Text style={s.muted}>
+              Vibrates while your phone rings (stops when answered) and buzzes
+              once for WhatsApp and SMS messages.
+            </Text>
+            <SlideSwitch
+              label="Alert band on calls & messages"
+              value={callAlerts}
+              disabled={disabled}
+              colors={colors}
+              onChange={async next => {
+                try {
+                  await onCallAlertsChange?.(next);
+                  if (connected) {
+                    await command('enableCallAlerts', { enabled: next });
+                  }
+                } catch (e) {
+                  setNotice(e instanceof Error ? e.message : String(e));
+                }
+              }}
+            />
+            <Text style={s.caption}>
+              {notificationAccess
+                ? 'WhatsApp & SMS notification access: Granted'
+                : 'Grant notification access so WhatsApp & SMS alerts reach your band.'}
+            </Text>
+            {!notificationAccess && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  NativeModules.Band?.openNotificationAccessSettings?.().catch(
+                    () => {},
+                  );
+                }}
+                style={s.button}
+              >
+                <Text style={s.buttonText}>Grant notification access</Text>
+              </Pressable>
+            )}
+          </View>
           <View style={s.card} testID="app-version-card">
-            <Text style={s.title}>About PulseBand</Text>
+            <Text style={s.title}>About Weave Band</Text>
             <View style={s.row}>
               <Text style={s.muted}>App version</Text>
               <Text style={s.value}>{installedAppVersion(api)}</Text>
             </View>
+            <Text style={s.muted}>
+              Add your steps, saved pulse and sleep to your phone’s home screen.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add home screen widget"
+              style={s.button}
+              onPress={async () => {
+                try {
+                  const requested = await api.requestHomeWidget?.();
+                  setNotice(
+                    requested
+                      ? 'Confirm Add on your home screen to place the Weave Band widget.'
+                      : 'Long-press your home screen → Widgets → Weave Band → Daily overview.',
+                  );
+                } catch (failure) {
+                  setNotice(
+                    failure instanceof Error
+                      ? failure.message
+                      : 'Open your home screen’s Widgets menu and choose Weave Band.',
+                  );
+                }
+              }}
+            >
+              <Text style={s.buttonText}>Add home screen widget</Text>
+            </Pressable>
           </View>
         </>
+      )}
+
+      {tab === 'Reminders' && (
+        <View style={s.card} testID="reminders-page-card">
+          <Text style={s.title}>Reminders</Text>
+          <Text style={s.muted}>
+            Configure water, sedentary, and band health reminders.
+          </Text>
+          {!connected && !reminders?.length && (
+            <Text style={s.caption}>
+              Connect your band to load and edit reminders.
+            </Text>
+          )}
+          {connected &&
+            Object.keys(caps).length > 0 &&
+            caps.reminders !== true && (
+              <Text style={s.caption}>
+                This band does not report configurable reminders.
+              </Text>
+            )}
+          {reminders?.length === 0 && (
+            <Text style={s.muted}>No configurable reminders returned.</Text>
+          )}
+          {reminders?.map(item => (
+            <Reminder
+              key={String(item.remindType)}
+              item={item}
+              disabled={locked}
+              colors={colors}
+              save={options =>
+                saveAndRead(
+                  'setReminder',
+                  options,
+                  'readReminders',
+                  setReminders,
+                )
+              }
+            />
+          ))}
+        </View>
+      )}
+
+      {tab === 'Cycle' && (
+        <CycleCalendar
+          item={cycle}
+          colors={colors}
+          disabled={locked || (connected && caps.women !== true)}
+          save={options => command('setWomen', options)}
+        />
       )}
 
       {tab === 'Safety' && (
@@ -1400,7 +1649,7 @@ export default function DeviceFeatures({
             <View style={s.card}>
               <Text style={s.title}>GPS & safety</Text>
               <Text style={s.note}>
-                PulseBand shows band reports while connected. It does not place
+                Weave Band shows band reports while connected. It does not place
                 emergency calls, upload location, or provide a background
                 emergency service. Keep the manufacturer's companion app
                 configured for its emergency features.
@@ -2070,53 +2319,6 @@ function HeartAlert({ item, colors, disabled, save }: FormProps) {
     </View>
   );
 }
-function Cycle({ item, colors, disabled, save }: FormProps) {
-  const f = useForm(colors, disabled);
-  const last = item.menesLasterday as DeviceRecord | undefined;
-  const [enabled, setEnabled] = useState(item.womenStatus === 'MENES');
-  const [date, setDate] = useState(
-    last
-      ? `${last.year}-${String(last.month).padStart(2, '0')}-${String(
-          last.day,
-        ).padStart(2, '0')}`
-      : '',
-  );
-  const [period, setPeriod] = useState(String(item.menseLength ?? 5));
-  const [cycle, setCycle] = useState(String(item.menesInterval ?? 28));
-  const savedDate = last
-    ? `${last.year}-${String(last.month).padStart(2, '0')}-${String(
-        last.day,
-      ).padStart(2, '0')}`
-    : '';
-  useEffect(() => {
-    setEnabled(item.womenStatus === 'MENES');
-    setDate(savedDate);
-    setPeriod(String(item.menseLength ?? 5));
-    setCycle(String(item.menesInterval ?? 28));
-  }, [item.womenStatus, item.menseLength, item.menesInterval, savedDate]);
-  return (
-    <View style={f.s.record}>
-      {f.toggle('Menstrual tracking', enabled, setEnabled)}
-      {f.field('Last period (YYYY-MM-DD)', date, setDate)}
-      {f.field('Period length days', period, setPeriod, true)}
-      {f.field('Cycle length days', cycle, setCycle, true)}
-      {f.save('Save cycle settings', async () => {
-        if (
-          !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-          !/^\d+$/.test(period) ||
-          !/^\d+$/.test(cycle)
-        )
-          throw new Error('Check the date and day counts.');
-        await save({
-          enabled,
-          date,
-          period: Number(period),
-          cycle: Number(cycle),
-        });
-      })}
-    </View>
-  );
-}
 const styles = (c: Palette) =>
   StyleSheet.create({
     section: {
@@ -2248,5 +2450,28 @@ const styles = (c: Palette) =>
       borderRadius: 11,
       backgroundColor: '#FFFFFF',
       elevation: 2,
+    },
+    renameRowCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    renameRowCopy: {
+      flex: 1,
+      gap: 4,
+    },
+    renameChevron: {
+      fontSize: 24,
+      color: c.caption,
+      paddingLeft: 8,
+    },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(0, 0, 0, 0.55)',
+      justifyContent: 'center',
+      padding: 20,
+    },
+    modalCard: {
+      width: '100%',
     },
   });

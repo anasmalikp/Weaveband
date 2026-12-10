@@ -114,3 +114,42 @@ test('tapping and dragging selects recorded bpm and time, and releases the page 
   await act(async () => screen.unmount());
   expect(onScrubStateChange).toHaveBeenLastCalledWith(false);
 });
+
+test('renders interactive daily heart-rate graph and supports hour stepping', async () => {
+  let screen!: Renderer.ReactTestRenderer;
+  const now = new Date();
+  const hourAt = (h: number, m = 15) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m).getTime();
+  const points = [
+    { at: hourAt(9, 10), bpm: 64, clock: '09:10' },
+    { at: hourAt(9, 40), bpm: 72, clock: '09:40' },
+    { at: hourAt(11, 20), bpm: 86, clock: '11:20' },
+  ];
+  await act(async () => {
+    screen = Renderer.create(
+      <HeartHistoryCard
+        embedded
+        data={{ points, syncing: false, error: '' }}
+        connected
+        colors={lightColors}
+        settings={() => {}}
+      />,
+    );
+  });
+  const chart = () =>
+    screen.root.findByProps({ testID: 'recorded-heart-chart' });
+  await act(async () =>
+    chart().props.onLayout({
+      nativeEvent: { layout: { width: 320, height: 148 } },
+    }),
+  );
+  expect(
+    screen.root.findByProps({ testID: 'selected-heart-time' }).props.children,
+  ).toBe('11:00 – 12:00');
+  const prevBtn = screen.root.findByProps({ accessibilityLabel: 'Previous hour' });
+  await act(async () => prevBtn.props.onPress());
+  expect(
+    screen.root.findByProps({ testID: 'selected-heart-time' }).props.children,
+  ).toBe('09:00 – 10:00');
+  await act(async () => screen.unmount());
+});

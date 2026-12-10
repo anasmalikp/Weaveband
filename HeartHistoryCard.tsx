@@ -16,7 +16,7 @@ import {
 import type { Palette } from './theme';
 import { clock } from './health';
 import {
-  heartPointAtPosition,
+  dailyHeartSummary,
   monitoringLabel,
   type AutomaticHeartState,
 } from './heartHistory';
@@ -37,23 +37,43 @@ export default function HeartHistoryCard({
   colors: Palette;
   settings: () => void;
 }) {
-  const [showRecords, setShowRecords] = useState(false);
-  const latest = data.points.at(-1);
+  const {
+    start,
+    end,
+    today,
+    summary: visible,
+  } = useMemo(() => dailyHeartSummary(data.points), [data.points]);
+  const latest = visible.at(-1);
   const windowStart = Number(data.monitoring?.currentStartMinute);
   const windowEnd = Number(data.monitoring?.currentEndMinute);
-  const visible = data.points;
   const [selectedAt, setSelectedAt] = useState<number>();
   const [chartWidth, setChartWidth] = useState(0);
+  const [chartHeight, setChartHeight] = useState(140);
   const widthRef = useRef(0);
   const touchStart = useRef({ x: 0, y: 0 });
   const selected = visible.find(point => point.at === selectedAt) ?? latest;
   const selectedIndex = selected ? visible.indexOf(selected) : 0;
+  const stepSelection = (delta: number) => {
+    const point =
+      visible[
+        Math.max(0, Math.min(visible.length - 1, selectedIndex + delta))
+      ];
+    if (point) setSelectedAt(point.at);
+  };
   const selectPoint = useCallback(
     (x: number) => {
-      const point = heartPointAtPosition(data.points, x, widthRef.current);
+      if (widthRef.current <= 16 || !visible.length) return;
+      const fraction = Math.max(
+        0,
+        Math.min(1, (x - 8) / (widthRef.current - 16)),
+      );
+      const at = start + fraction * (end - start);
+      const point = visible.reduce((nearest, item) =>
+        Math.abs(item.at - at) < Math.abs(nearest.at - at) ? item : nearest,
+      );
       if (point) setSelectedAt(point.at);
     },
-    [data.points],
+    [visible, start, end],
   );
   const gesture = useMemo(
     () =>
@@ -77,36 +97,39 @@ export default function HeartHistoryCard({
   useEffect(() => {
     if (!data.points.length) onScrubStateChange?.(false);
   }, [data.points.length, onScrubStateChange]);
-  const span =
-    visible.length > 1 ? visible[visible.length - 1].at - visible[0].at : 0;
   const xFor = (at: number) =>
-    span > 0
-      ? 8 + ((at - visible[0].at) / span) * Math.max(0, chartWidth - 16)
-      : chartWidth / 2;
-  const ceiling = Math.max(120, ...visible.map(point => point.bpm));
-  const barWidth = Math.min(
-    10,
-    Math.max(1.5, (chartWidth / Math.max(1, visible.length)) * 0.65),
+    10 + ((at - start) / (end - start)) * Math.max(0, chartWidth - 20);
+  const ceiling = Math.max(
+    120,
+    Math.ceil(Math.max(0, ...today.map(point => point.bpm)) / 20) * 20,
   );
-  const min = data.points.length
-    ? Math.min(...data.points.map(point => point.bpm))
+  const floor = today.length
+    ? Math.max(
+        0,
+        Math.floor(Math.min(...today.map(point => point.bpm)) / 20) * 20 - 20,
+      )
+    : 40;
+  const mid = Math.round((ceiling + floor) / 2);
+  const plotHeight = Math.max(96, chartHeight - 16);
+  const yFor = (value: number) =>
+    8 + ((value - floor) / Math.max(1, ceiling - floor)) * plotHeight;
+  const barWidth = Math.max(4, Math.min(12, (chartWidth - 20) / 30));
+  const min = today.length
+    ? Math.min(...today.map(point => point.bpm))
     : undefined;
-  const max = data.points.length
-    ? Math.max(...data.points.map(point => point.bpm))
+  const max = today.length
+    ? Math.max(...today.map(point => point.bpm))
     : undefined;
-  const average = data.points.length
+  const average = today.length
     ? Math.round(
-        data.points.reduce((total, point) => total + point.bpm, 0) /
-          data.points.length,
+        today.reduce((total, point) => total + point.bpm, 0) / today.length,
       )
     : undefined;
   const tone = tilePalette('HEART RATE', colors);
   const content = (
     <>
       <View style={s.row}>
-        <Text style={[s.title, { color: colors.text }]}>
-          {embedded ? 'Recorded readings' : 'Recorded heart rate'}
-        </Text>
+        <Text style={[s.title, { color: colors.text }]}>Daily heart rate</Text>
         {data.syncing && <ActivityIndicator color={colors.accent} />}
       </View>
       <Text style={[s.caption, { color: colors.accent }]}>
@@ -125,35 +148,71 @@ export default function HeartHistoryCard({
           </Text>
         )}
       {selected && (
-        <View style={s.selectedReading} testID="selected-heart-reading">
-          <View style={s.reading}>
-            <Text style={[s.selectedValue, { color: colors.text }]}>
-              {selected.bpm}
+        <View
+          style={[s.selectedReading, { backgroundColor: colors.inset }]}
+          testID="selected-heart-reading"
+        >
+          <View>
+            <View style={s.reading}>
+              <Text style={[s.selectedValue, { color: colors.text }]}>
+                {selected.bpm}
+              </Text>
+              <Text style={[s.body, { color: colors.muted }]}>bpm avg</Text>
+            </View>
+            <Text style={[s.caption, { color: colors.caption }]}>
+              {selected.low === selected.high
+                ? `${selected.low} bpm`
+                : `${selected.low}–${selected.high} bpm`}{' '}
+              · {selected.count}{' '}
+              {selected.count === 1 ? 'reading' : 'readings'}
             </Text>
-            <Text style={[s.body, { color: colors.muted }]}>bpm</Text>
           </View>
-          <Text
-            testID="selected-heart-time"
-            style={[s.body, { color: colors.caption }]}
-          >
-            {new Date(selected.at).toLocaleDateString(undefined, {
-              month: 'short',
-              day: 'numeric',
-            })}
-            {' · '}
-            {selected.clock}
-          </Text>
+          <View style={s.stepper}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Previous hour"
+              disabled={selectedIndex <= 0}
+              onPress={() => stepSelection(-1)}
+              style={[
+                s.stepBtn,
+                { borderColor: colors.divider },
+                selectedIndex <= 0 && s.unselectedBar,
+              ]}
+            >
+              <Text style={[s.stepText, { color: colors.text }]}>‹</Text>
+            </Pressable>
+            <Text
+              testID="selected-heart-time"
+              style={[s.caption, { color: colors.caption }]}
+            >
+              {selected.clock}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Next hour"
+              disabled={selectedIndex >= visible.length - 1}
+              onPress={() => stepSelection(1)}
+              style={[
+                s.stepBtn,
+                { borderColor: colors.divider },
+                selectedIndex >= visible.length - 1 && s.unselectedBar,
+              ]}
+            >
+              <Text style={[s.stepText, { color: colors.text }]}>›</Text>
+            </Pressable>
+          </View>
         </View>
       )}
       {visible.length > 0 && (
         <View style={s.chartSection}>
           <Text style={[s.caption, { color: colors.caption }]}>
-            Slide across the graph to explore readings
+            Tap or slide across the graph to inspect hourly averages
           </Text>
           <View style={s.chartRow}>
             <View pointerEvents="none" style={s.scale}>
               <Text style={[s.axis, { color: colors.caption }]}>{ceiling}</Text>
-              <Text style={[s.axis, { color: colors.caption }]}>0</Text>
+              <Text style={[s.axis, { color: colors.caption }]}>{mid}</Text>
+              <Text style={[s.axis, { color: colors.caption }]}>{floor}</Text>
             </View>
             <View
               testID="recorded-heart-chart"
@@ -161,6 +220,8 @@ export default function HeartHistoryCard({
               onLayout={event => {
                 widthRef.current = event.nativeEvent.layout.width;
                 setChartWidth(widthRef.current);
+                if (event.nativeEvent.layout.height > 0)
+                  setChartHeight(event.nativeEvent.layout.height);
               }}
               {...gesture.panHandlers}
               onTouchStart={event => {
@@ -180,19 +241,25 @@ export default function HeartHistoryCard({
               }}
               accessible
               accessibilityRole="adjustable"
-              accessibilityLabel="Recorded heart rate graph"
-              accessibilityHint="Slide horizontally to explore. Use the next or previous recording actions with a screen reader."
+              accessibilityLabel="Daily heart rate summary graph"
+              accessibilityHint="Slide horizontally to explore hourly ranges. Use next or previous hour with a screen reader."
               accessibilityValue={{
                 min: 0,
                 max: Math.max(0, visible.length - 1),
                 now: selectedIndex,
                 text: selected
-                  ? selected.bpm + ' bpm at ' + selected.clock
+                  ? selected.bpm +
+                    ' bpm average, range ' +
+                    selected.low +
+                    ' to ' +
+                    selected.high +
+                    ', ' +
+                    selected.clock
                   : 'No recorded readings',
               }}
               accessibilityActions={[
-                { name: 'increment', label: 'Next recording' },
-                { name: 'decrement', label: 'Previous recording' },
+                { name: 'increment', label: 'Next hour' },
+                { name: 'decrement', label: 'Previous hour' },
               ]}
               onAccessibilityAction={event => {
                 const delta =
@@ -212,26 +279,75 @@ export default function HeartHistoryCard({
               }}
             >
               <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                <View
-                  style={[s.chartBaseline, { backgroundColor: colors.divider }]}
-                />
+                {[ceiling, mid, floor].map(level => (
+                  <View
+                    key={level}
+                    style={[
+                      s.gridLine,
+                      {
+                        bottom: yFor(level),
+                        backgroundColor: colors.divider,
+                      },
+                    ]}
+                  />
+                ))}
+                {chartWidth > 0 &&
+                  visible.slice(0, -1).map((point, index) => {
+                    const next = visible[index + 1];
+                    const x1 = xFor(point.at);
+                    const y1 = yFor(point.bpm);
+                    const x2 = xFor(next.at);
+                    const y2 = yFor(next.bpm);
+                    const length = Math.hypot(x2 - x1, y2 - y1);
+                    const angle = Math.atan2(-(y2 - y1), x2 - x1);
+                    return (
+                      <View
+                        key={`seg-${point.at}`}
+                        style={[
+                          s.trendSegment,
+                          {
+                            width: length,
+                            left: (x1 + x2) / 2 - length / 2,
+                            bottom: (y1 + y2) / 2 - 1,
+                            backgroundColor: tone.accent,
+                            transform: [{ rotate: `${angle}rad` }],
+                          },
+                        ]}
+                      />
+                    );
+                  })}
                 {chartWidth > 0 &&
                   visible.map(point => (
-                    <View
-                      key={point.at}
-                      style={[
-                        s.bar,
-                        {
-                          left: xFor(point.at) - barWidth / 2,
-                          width: barWidth,
-                          height: Math.max(4, (point.bpm / ceiling) * 120),
-                          backgroundColor: tone.accent,
-                        },
-                        point.at === selected?.at
-                          ? s.selectedBar
-                          : s.unselectedBar,
-                      ]}
-                    />
+                    <React.Fragment key={point.at}>
+                      <View
+                        style={[
+                          s.bar,
+                          {
+                            left: xFor(point.at) - barWidth / 2,
+                            width: barWidth,
+                            bottom: yFor(point.low),
+                            height: Math.max(
+                              6,
+                              yFor(point.high) - yFor(point.low),
+                            ),
+                            backgroundColor: tone.accent,
+                          },
+                          point.at === selected?.at
+                            ? s.selectedBar
+                            : s.unselectedBar,
+                        ]}
+                      />
+                      <View
+                        style={[
+                          s.nodeDot,
+                          {
+                            left: xFor(point.at) - 3.5,
+                            bottom: yFor(point.bpm) - 3.5,
+                            backgroundColor: tone.accent,
+                          },
+                        ]}
+                      />
+                    </React.Fragment>
                   ))}
                 {chartWidth > 0 && selected && (
                   <>
@@ -240,7 +356,7 @@ export default function HeartHistoryCard({
                       style={[
                         s.cursor,
                         {
-                          left: xFor(selected.at),
+                          left: xFor(selected.at) - 0.5,
                           backgroundColor: colors.text,
                         },
                       ]}
@@ -249,8 +365,8 @@ export default function HeartHistoryCard({
                       style={[
                         s.selectedDot,
                         {
-                          left: xFor(selected.at) - 5,
-                          bottom: (selected.bpm / ceiling) * 120 - 5,
+                          left: xFor(selected.at) - 6,
+                          bottom: yFor(selected.bpm) - 6,
                           backgroundColor: tone.accent,
                           borderColor: colors.surface,
                         },
@@ -262,18 +378,16 @@ export default function HeartHistoryCard({
             </View>
           </View>
           <View style={s.timeAxis} pointerEvents="none">
-            <Text style={[s.axis, { color: colors.caption }]}>
-              {visible[0].clock}
-            </Text>
-            {visible.length > 1 && (
-              <Text style={[s.axis, { color: colors.caption }]}>
-                {visible[visible.length - 1].clock}
+            <Text style={[s.axis, { color: colors.caption }]}>00:00</Text>
+            {['06:00', '12:00', '18:00', '24:00'].map(label => (
+              <Text key={label} style={[s.axis, { color: colors.caption }]}>
+                {label}
               </Text>
-            )}
+            ))}
           </View>
         </View>
       )}
-      {data.points.length > 0 ? (
+      {today.length > 0 ? (
         <>
           <View style={s.row}>
             {[
@@ -292,7 +406,7 @@ export default function HeartHistoryCard({
             ))}
           </View>
           <Text style={[s.caption, { color: colors.caption }]}>
-            {data.points.length} saved records ·{' '}
+            Hourly ranges ·{' '}
             {latest
               ? new Date(latest.at).toLocaleDateString(undefined, {
                   month: 'short',
@@ -300,34 +414,11 @@ export default function HeartHistoryCard({
                 })
               : 'today'}
           </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showRecords }}
-            onPress={() => setShowRecords(value => !value)}
-            style={[s.button, { backgroundColor: colors.secondary }]}
-          >
-            <Text style={[s.buttonText, { color: colors.secondaryText }]}>
-              {showRecords ? 'Hide records' : 'Show records'}
+          {selected && (
+            <Text style={[s.caption, { color: colors.caption }]}>
+              Selected hour · {selected.low}–{selected.high} bpm
             </Text>
-          </Pressable>
-          {showRecords &&
-            data.points
-              .slice(-5)
-              .reverse()
-              .map(point => (
-                <View
-                  key={point.at}
-                  testID={`heart-record-row-${point.at}`}
-                  style={[s.row, s.historyRow, { borderColor: colors.divider }]}
-                >
-                  <Text style={[s.body, { color: colors.caption }]}>
-                    {point.clock}
-                  </Text>
-                  <Text style={[s.body, { color: colors.text }]}>
-                    {point.bpm} bpm
-                  </Text>
-                </View>
-              ))}
+          )}
         </>
       ) : (
         <Text style={[s.body, { color: colors.muted }]}>
@@ -345,8 +436,8 @@ export default function HeartHistoryCard({
         </Text>
       )}
       <Text style={[s.caption, { color: colors.caption }]}>
-        These are saved band readings, not a live measurement. New records may
-        take a few minutes to appear.
+        Each pill shows an hour’s recorded range. Slide to see its average. Gaps
+        mean no synced readings. This is a summary of saved readings.
       </Text>
       <Pressable
         accessibilityRole="button"
@@ -396,6 +487,27 @@ const s = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 16,
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  stepBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepText: {
+    fontSize: 16,
+    fontWeight: '600',
+    lineHeight: 18,
   },
   selectedValue: {
     fontSize: 34,
@@ -405,25 +517,37 @@ const s = StyleSheet.create({
   },
   chartSection: { gap: 8 },
   chartRow: { flexDirection: 'row', gap: 8 },
-  scale: { width: 24, justifyContent: 'space-between' },
+  scale: { width: 26, justifyContent: 'space-between', paddingVertical: 4 },
   axis: { fontSize: 10, fontVariant: ['tabular-nums'] },
-  chart: { flex: 1, height: 132, position: 'relative' },
-  bar: { position: 'absolute', bottom: 0, borderRadius: 3 },
-  selectedBar: { opacity: 1 },
-  unselectedBar: { opacity: 0.48 },
-  chartBaseline: {
+  chart: { flex: 1, height: 148, position: 'relative' },
+  gridLine: {
     position: 'absolute',
-    bottom: 0,
     left: 0,
     right: 0,
     height: 1,
+    opacity: 0.45,
   },
-  cursor: { position: 'absolute', top: 0, bottom: 0, width: 1, opacity: 0.65 },
+  trendSegment: {
+    position: 'absolute',
+    height: 2,
+    borderRadius: 1,
+    opacity: 0.85,
+  },
+  bar: { position: 'absolute', bottom: 0, borderRadius: 4 },
+  nodeDot: {
+    position: 'absolute',
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  selectedBar: { opacity: 0.9 },
+  unselectedBar: { opacity: 0.3 },
+  cursor: { position: 'absolute', top: 0, bottom: 0, width: 1, opacity: 0.55 },
   selectedDot: {
     position: 'absolute',
-    width: 10,
-    height: 10,
-    borderRadius: 5,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
     borderWidth: 2,
   },
   timeAxis: {

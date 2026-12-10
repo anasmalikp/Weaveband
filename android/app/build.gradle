@@ -90,7 +90,7 @@ android {
         }
     }
     defaultConfig {
-        applicationId "com.pulseband"
+        applicationId "com.weaveband"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode project.ext.pulseVersionCode
@@ -138,14 +138,16 @@ dependencies {
 // Apply exclusions at the final variant level, alongside React Native's JNI rules.
 androidComponents {
     onVariants(selector().withBuildType('release')) { variant ->
-        if (project.hasProperty('phoneApkSplits')) {
-            variant.packaging.jniLibs.excludes.addAll(['lib/x86/**', 'lib/x86_64/**'])
+        if (project.hasProperty('phoneApkSplits') || project.hasProperty('emulatorApk')) {
+            def targetAbis = project.hasProperty('phoneApkSplits') ? ['arm64-v8a', 'armeabi-v7a'] : ['x86_64']
+            def excludedAbis = ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'].findAll { !targetAbis.contains(it) }
+            variant.packaging.jniLibs.excludes.addAll(excludedAbis.collect { 'lib/' + it + '/**' })
             // RN's broad pickFirst rules take precedence over exclusions. Limit
-            // duplicate resolution to the phone ABIs so emulator binaries stay out.
+            // duplicate resolution to the target ABIs so other binaries stay out.
             def sharedLibraries = ['libfbjni.so', 'libreactnative.so', 'libjsi.so', 'libc++_shared.so']
             def engineLibraries = hermesEnabled.toBoolean() ? ['libhermesvm.so', 'libhermestooling.so'] : ['libjsc.so', 'libjsctooling.so']
             def phonePickFirsts = (sharedLibraries + engineLibraries).collectMany { name ->
-                ['lib/arm64-v8a/' + name, 'lib/armeabi-v7a/' + name]
+                targetAbis.collect { abi -> 'lib/' + abi + '/' + name }
             }
             variant.packaging.jniLibs.pickFirsts.set(phonePickFirsts)
         }

@@ -9,6 +9,7 @@ import {
   StatusBar,
   RefreshControl,
   ScrollView,
+  AppState,
 } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import { darkColors, lightColors } from '../theme';
@@ -27,7 +28,17 @@ jest.mock('react-native-safe-area-context', () => {
 NativeModules.Band = {
   addListener: jest.fn(),
   removeListeners: jest.fn(),
+  getAccountState: jest.fn(async () =>
+    JSON.stringify({
+      backendUrl: 'http://localhost:4000',
+      token: 'test-token',
+      user: { id: '1', name: 'Test User', email: 'test@example.com' },
+    }),
+  ),
+  setAccountState: jest.fn(async () => {}),
   getRememberedBand: jest.fn(async () => null),
+  getHealthCache: jest.fn(async () => null),
+  saveHealthCache: jest.fn(async () => {}),
   reconnectRememberedBand: jest.fn(async () => {}),
   closeConnection: jest.fn(async () => {}),
   scan: jest.fn(async () => {}),
@@ -48,12 +59,25 @@ NativeModules.Band = {
   startHeart: jest.fn(async () => {}),
   stopHeart: jest.fn(async () => {}),
   getFeatures: jest.fn(async () => ({ oxygen: true })),
-  deviceCommand: jest.fn(async () => undefined),
+  deviceCommand: jest.fn(async (action: string) =>
+    action.endsWith('History') ? [] : undefined,
+  ),
   cancelDeviceMeasurement: jest.fn(async () => {}),
 };
 const App = require('../App').default;
 let screen: Renderer.ReactTestRenderer;
 async function emit(event: object) {
+  if (
+    (event as { state?: string }).state === 'connected' &&
+    !(await NativeModules.Band.getRememberedBand())
+  ) {
+    NativeModules.Band.getRememberedBand.mockResolvedValue({
+      address: 'AA:BB:CC:DD:EE:FF',
+      autoReconnect: false,
+      connected: true,
+      settings: {},
+    });
+  }
   await act(async () => {
     DeviceEventEmitter.emit('BandEvent', event);
   });
@@ -92,6 +116,17 @@ async function press(label: string) {
 beforeEach(async () => {
   jest.clearAllMocks();
   NativeModules.Band.getRememberedBand.mockReset().mockResolvedValue(null);
+  NativeModules.Band.getHealthCache.mockReset().mockResolvedValue(null);
+  NativeModules.Band.saveHealthCache.mockReset().mockResolvedValue(undefined);
+  NativeModules.Band.connect.mockImplementation(async () => {
+    NativeModules.Band.getRememberedBand.mockResolvedValue({
+      address: 'AA:BB:CC:DD:EE:FF',
+      autoReconnect: false,
+      connected: true,
+      settings: {},
+    });
+    DeviceEventEmitter.emit('BandEvent', { type: 'state', state: 'connected' });
+  });
   NativeModules.Band.reconnectRememberedBand
     .mockReset()
     .mockResolvedValue(undefined);
@@ -232,7 +267,7 @@ test('failed reconnect keeps saved settings and does not loop', async () => {
   expect(text()).toContain('180 cm');
   expect(text()).toContain('75 kg');
 });
-test('syncs multiple sleep sessions, displays durations, and clears them on disconnect', async () => {
+test('syncs multiple sleep sessions and keeps them visible on disconnect', async () => {
   NativeModules.Band.readSleep.mockResolvedValueOnce({
     days: 3,
     truncated: false,
@@ -271,10 +306,10 @@ test('syncs multiple sleep sessions, displays durations, and clears them on disc
   expect(text()).toContain('30m');
   expect(text()).toContain('23:10');
   expect(text()).toContain('Band quality 4/5');
-  expect(NativeModules.Band.readSleep).toHaveBeenCalledTimes(1);
+  expect(NativeModules.Band.readSleep).toHaveBeenCalledTimes(2);
   await emit({ type: 'state', state: 'disconnected' });
-  expect(text()).not.toContain('23:10');
-  expect(text()).toContain('Connect your band to see your sleep records.');
+  expect(text()).toContain('23:10');
+  expect(text()).toContain('Saved readings are still available');
 });
 test('distinguishes empty sleep history from a failed sync', async () => {
   await emit({ type: 'state', state: 'connected' });
@@ -290,6 +325,67 @@ test('distinguishes empty sleep history from a failed sync', async () => {
 afterEach(async () => {
   await act(async () => screen.unmount());
   jest.restoreAllMocks();
+});
+
+test('app-open restores persisted readings before connecting, even when offline', async () => {
+  await act(async () => screen.unmount());
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    connected: false,
+    autoReconnect: false,
+    settings: {},
+  });
+  NativeModules.Band.getHealthCache.mockResolvedValue({
+    version: 1,
+    address: 'AA:BB:CC:DD:EE:FF',
+    datasets: {},
+    checkpoints: {},
+    activity: { steps: 6789, distance: 3, calories: 150 },
+    activityAt: Date.now(),
+    lastSuccessAt: Date.now() - 10000,
+  });
+  NativeModules.Band.readActivity.mockClear();
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+  expect(text()).toContain('6,789');
+  expect(text()).toContain('Last successful sync');
+  expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
+});
+
+test('returning to foreground uses the same sync flow and failed pull ends its indicator', async () => {
+  await act(async () => screen.unmount());
+  const listeners = new Set<(state: 'active' | 'background') => void>();
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((event, listener) => {
+      if (event === 'change') listeners.add(listener);
+      return { remove: () => listeners.delete(listener) };
+    });
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    connected: true,
+    autoReconnect: true,
+    settings: {},
+  });
+  await act(async () => {
+    screen = Renderer.create(<App />);
+  });
+  const initialCalls = NativeModules.Band.readActivity.mock.calls.length;
+  await act(async () => {
+    listeners.forEach(listener => listener('background'));
+    listeners.forEach(listener => listener('active'));
+  });
+  expect(NativeModules.Band.readActivity).toHaveBeenCalledTimes(
+    initialCalls + 1,
+  );
+  NativeModules.Band.readActivity.mockRejectedValueOnce(
+    new Error('Bluetooth is disabled'),
+  );
+  await pull();
+  expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(false);
+  expect(text()).toContain('Bluetooth is disabled');
+  expect(text()).toContain('1,234');
 });
 test('shows no fabricated measurements and blocks measurement until connected', async () => {
   expect(text()).toContain('Build your daily picture');
@@ -463,7 +559,7 @@ test('scans, verifies a selected band, and reads battery before activity', async
   expect(text()).toContain('Charging');
 });
 
-test('goal rings use saved targets and clear after disconnecting', async () => {
+test('goal rings use saved targets and remain visible offline', async () => {
   await press('Connect your band');
   await press('Search for a band');
   await emit({
@@ -484,8 +580,8 @@ test('goal rings use saved targets and clear after disconnecting', async () => {
   expect(text()).toContain('62%');
   expect(text()).toContain('1,234 / 2,000 steps');
   await emit({ type: 'state', state: 'disconnected' });
-  expect(text()).not.toContain('62%');
-  expect(text()).not.toContain('Daily goals');
+  expect(text()).toContain('62%');
+  expect(text()).toContain('Daily goals');
 });
 
 test('can return to default connection after entering a custom code', async () => {
@@ -508,7 +604,7 @@ test('can return to default connection after entering a custom code', async () =
     '0000',
   );
 });
-test('displays valid pulse reports and clears data after a lost connection', async () => {
+test('displays valid pulse reports and retains the last reading after disconnect', async () => {
   await emit({ type: 'state', state: 'connected' });
   await press('Open health');
   await press('Measure heart rate');
@@ -518,7 +614,7 @@ test('displays valid pulse reports and clears data after a lost connection', asy
   await emit({ type: 'heart', bpm: 72, status: 'STATE_HEART_NORMAL' });
   expect(text()).toContain('72');
   await emit({ type: 'state', state: 'disconnected' });
-  expect(text()).not.toContain('72');
+  expect(text()).toContain('72');
 });
 
 test('heart-rate context changes categories during a measurement and disconnect clears them', async () => {
@@ -673,5 +769,58 @@ test('keeps an advanced measurement alive across navigation and updates home ins
   expect(NativeModules.Band.disconnect).not.toHaveBeenCalled();
   await emit({ type: 'state', state: 'disconnected' });
   await press('Back');
-  expect(text()).not.toContain('98 %');
+  expect(text()).toContain('98 %');
+});
+
+test('Activity validation reads fresh endpoints through the shared queue and saves a diagnostic result', async () => {
+  NativeModules.Band.getStepValidationTests = jest.fn(async () => '[]');
+  NativeModules.Band.saveStepValidationTests = jest.fn(async () => undefined);
+  await emit({ type: 'state', state: 'connected' });
+  await pull();
+  await press('View activity details');
+  expect(text()).toContain('Step validation');
+  const commits = NativeModules.Band.saveHealthCache.mock.calls.length;
+  const at = Date.now();
+  NativeModules.Band.readActivity
+    .mockResolvedValueOnce({
+      steps: 1000,
+      recordedAt: at,
+      address: 'AA:BB:CC:DD:EE:FF',
+      distance: 1,
+      calories: 10,
+    })
+    .mockResolvedValueOnce({
+      steps: 1400,
+      recordedAt: at + 120000,
+      address: 'AA:BB:CC:DD:EE:FF',
+      distance: 1.2,
+      calories: 20,
+    });
+  await press('Start step test');
+  expect(text()).toContain('Starting raw total:');
+  await press('Finish and save test');
+  const [address, json] =
+    NativeModules.Band.saveStepValidationTests.mock.calls[0];
+  expect(address).toBe('AA:BB:CC:DD:EE:FF');
+  expect(JSON.parse(json)[0]).toMatchObject({
+    actual: 200,
+    scale: 0.85,
+    start: { steps: 1000 },
+    end: { steps: 1400 },
+  });
+  expect(NativeModules.Band.saveHealthCache.mock.calls.length).toBe(commits);
+  expect(text()).toContain('Test saved on this phone');
+});
+
+test('requires sign in before scanning or connecting a band', async () => {
+  NativeModules.Band.getAccountState.mockResolvedValueOnce('');
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<App />);
+  });
+  expect(text()).toContain('Sign in to connect');
+  await press('Sign in to connect');
+  expect(text()).toContain('Sign in to Weave Band');
+  expect(NativeModules.Band.scan).not.toHaveBeenCalled();
+  expect(NativeModules.Band.connect).not.toHaveBeenCalled();
 });

@@ -37,7 +37,7 @@ final class BandPreferences {
       throw new Exception("Storage failed");
   }
 
-  private SecretKey key() throws Exception {
+  private synchronized SecretKey key() throws Exception {
     KeyStore store = KeyStore.getInstance("AndroidKeyStore");
     store.load(null);
     if (!store.containsAlias(KEY)) {
@@ -58,6 +58,10 @@ final class BandPreferences {
   private JSONObject record(String mac) throws Exception {
     String stored = preferences.getString("device_" + mac, null);
     if (stored == null) return new JSONObject();
+    return decrypt(stored);
+  }
+
+  private JSONObject decrypt(String stored) throws Exception {
     String[] parts = stored.split("\\.", 2);
     if (parts.length != 2) throw new Exception("Invalid saved data");
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -84,7 +88,74 @@ final class BandPreferences {
       throw new Exception("Storage failed");
   }
 
-  void rememberConnection(String mac, String password) throws Exception {
+  String readAccount() throws Exception {
+    String stored = preferences.getString("account_state", null);
+    if (stored == null) return null;
+    return decrypt(stored).toString();
+  }
+
+  void writeAccount(String json) throws Exception {
+    SharedPreferences.Editor editor = preferences.edit();
+    if (json == null || json.trim().isEmpty()) {
+      editor.remove("account_state");
+    } else {
+      editor.putString("account_state", encrypt(new JSONObject(json)));
+    }
+    if (!editor.commit()) throw new Exception("Storage failed");
+  }
+
+  boolean callAlerts() {
+    return preferences.getBoolean("call_alerts", false);
+  }
+
+  void setCallAlerts(boolean enabled) throws Exception {
+    if (!preferences.edit().putBoolean("call_alerts", enabled).commit())
+      throw new Exception("Storage failed");
+  }
+
+  String stepValidationTests(String mac) throws Exception {
+    String stored = preferences.getString("step_tests_" + mac, null);
+    return stored == null ? "[]" : decrypt(stored).getJSONArray("tests").toString();
+  }
+
+  void saveStepValidationTests(String mac, String json) throws Exception {
+    JSONArray tests = new JSONArray(json);
+    if (tests.length() > 20 || json.length() > 100000) throw new Exception("Too many step-test records");
+    for (int i = 0; i < tests.length(); i++) {
+      JSONObject test = tests.getJSONObject(i);
+      if (!mac.equals(test.getJSONObject("start").getString("address"))
+          || !mac.equals(test.getJSONObject("end").getString("address")))
+        throw new Exception("Step-test band identity does not match");
+    }
+    JSONObject data = new JSONObject().put("tests", tests);
+    if (!preferences.edit().putString("step_tests_" + mac, encrypt(data)).commit())
+      throw new Exception("Step-test storage failed; retry saving");
+  }
+
+  WritableMap healthCache(String mac) throws Exception {
+    JSONObject snapshot = healthSnapshot(mac);
+    return snapshot == null ? null : Arguments.makeNativeMap(objectMap(snapshot));
+  }
+
+  JSONObject healthSnapshot(String mac) throws Exception {
+    String stored = preferences.getString("health_" + mac, null);
+    return stored == null ? null : decrypt(stored);
+  }
+
+  JSONObject widgetProfile(String mac) throws Exception {
+    JSONObject settings = record(mac).optJSONObject("settings");
+    return settings == null ? null : settings.optJSONObject("profile");
+  }
+
+  void saveHealthCache(String mac, JSONObject snapshot) throws Exception {
+    if (snapshot.optInt("version") != 1 || !mac.equals(snapshot.optString("address")))
+      throw new Exception("Invalid health cache identity");
+    // A single encrypted commit includes data and batch checkpoints. Never erase on read failure.
+    if (!preferences.edit().putString("health_" + mac, encrypt(snapshot)).commit())
+      throw new Exception("Health storage failed; sync checkpoint was not advanced");
+  }
+
+  void rememberConnection(String mac, String password, String name) throws Exception {
     JSONObject data;
     try {
       data = record(mac);
@@ -92,6 +163,7 @@ final class BandPreferences {
       data = new JSONObject();
     }
     data.put("password", password);
+    if (name != null && !name.trim().isEmpty()) data.put("advertisedName", name);
     String encrypted = encrypt(data);
     if (!preferences
         .edit()
@@ -113,6 +185,7 @@ final class BandPreferences {
     JSONObject data = record(mac);
     WritableMap result = Arguments.createMap();
     result.putString("address", mac);
+    result.putString("name", data.optString("advertisedName", ""));
     result.putBoolean("autoReconnect", autoReconnect());
     result.putBoolean("connected", connected && mac.equals(currentMac));
     JSONObject settings = data.optJSONObject("settings");
@@ -171,6 +244,7 @@ final class BandPreferences {
       case "safety":
       case "setSOSContact":
       case "measure":
+      case "renameBand":
         break;
       default:
         return;
@@ -208,7 +282,11 @@ final class BandPreferences {
       readings.put(options.getString("kind"), new JSONObject(((ReadableMap) result).toHashMap()));
       settings.put("readings", readings);
     } else if (action.equals("renameBand") && result instanceof ReadableMap) {
-      settings.put("bandName", ((ReadableMap) result).getString("bandName"));
+      String newName = ((ReadableMap) result).getString("bandName");
+      settings.put("bandName", newName);
+      if (newName != null && !newName.trim().isEmpty()) {
+        data.put("advertisedName", newName.trim());
+      }
     } else if (action.equals("profile")) {
       settings.put("profile", new JSONObject(options.toHashMap()));
     } else {

@@ -3,6 +3,7 @@ import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   formatDuration,
   formatSleepDate,
+  sleepScore,
   sleepSegments,
   type SleepRecord,
 } from './sleep';
@@ -143,7 +144,12 @@ export default function HealthRestOverview({
               style={[s.context, { color: colors.caption }]}
               numberOfLines={2}
             >
-              {sleep ? formatSleepDate(sleep) : 'No session synced'}
+              {sleep
+                ? `${formatSleepDate(sleep)}${(() => {
+                    const sc = sleepScore(sleep);
+                    return sc ? ` · Score ${sc.score}` : '';
+                  })()}`
+                : 'No session synced'}
             </Text>
           </View>
           <View style={s.visual}>

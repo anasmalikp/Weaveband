@@ -6,7 +6,8 @@ $sdkCandidates=@($env:ANDROID_HOME, "$env:LOCALAPPDATA\Android\Sdk", "$projectRo
 $sdkPath=$sdkCandidates | Where-Object {$_ -and (Test-Path -LiteralPath "$_\emulator\emulator.exe")} | Select-Object -First 1
 if(!$sdkPath) {throw 'Install Android Emulator and create a virtual phone in Android Studio Device Manager.'}
 $adbPath="$sdkPath\platform-tools\adb.exe"
-$emulatorApk="$projectRoot\artifacts\PulseBand-1.0-emulator.apk"
+$emulatorApk="$projectRoot\artifacts\PulseBand-emulator-x86_64-latest.apk"
+if(!(Test-Path -LiteralPath $emulatorApk)) { $emulatorApk="$projectRoot\artifacts\PulseBand-1.0-emulator.apk" }
 if(!(Test-Path -LiteralPath $emulatorApk)) {throw 'The emulator APK is missing. See README.md for the emulator build command.'}
 $devices=& $adbPath devices
 $serial=($devices | Select-String '^emulator-\d+\s+device$' | Select-Object -First 1).Line

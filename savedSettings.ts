@@ -16,6 +16,7 @@ export type SavedDeviceSettings = {
   spo2Auto?: DeviceRecord;
 };
 export type RememberedBand = {
+  name?: string;
   address: string;
   autoReconnect: boolean;
   connected: boolean;

@@ -42,7 +42,7 @@ test('keeps invalid readings and SDK sentinel values out of the health display',
   ).toEqual([
     { label: 'Blood oxygen', value: '98 %' },
     { label: 'HRV', value: '42 ms' },
-    { label: 'Temperature', value: '36.5 °C' },
+    { label: 'Body temperature', value: '36.5 °C' },
     { label: 'Uric acid', value: '310 µmol/L' },
   ]);
 });

@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { validateBandName } from './bandName';
 import type { Palette } from './theme';
 
@@ -31,6 +39,7 @@ export default function RenameBand({
     setError('');
     try {
       const valid = validateBandName(draft, maximumBytes);
+      Keyboard.dismiss();
       pending.current = true;
       setSaving(true);
       await save(valid);
@@ -58,6 +67,8 @@ export default function RenameBand({
         editable={!disabled && !saving}
         autoCorrect={false}
         autoCapitalize="none"
+        returnKeyType="done"
+        onSubmitEditing={submit}
         style={[
           s.input,
           {
@@ -74,7 +85,7 @@ export default function RenameBand({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Rename band"
-        disabled={disabled || saving}
+        disabled={disabled || saving || draft.trim() === name}
         onPress={submit}
         style={[
           s.button,
@@ -82,8 +93,9 @@ export default function RenameBand({
           (disabled || saving) && s.dim,
         ]}
       >
+        {saving && <ActivityIndicator size="small" color={colors.onAccent} />}
         <Text style={[s.buttonText, { color: colors.onAccent }]}>
-          {saving ? 'Renaming…' : 'Rename band'}
+          {saving ? 'Waiting for your band…' : 'Rename band'}
         </Text>
       </Pressable>
       {(error || status?.message) && (
@@ -109,6 +121,13 @@ const s = StyleSheet.create({
   title: { fontSize: 18, fontWeight: '600' },
   caption: { fontSize: 11, lineHeight: 18 },
   input: { borderWidth: 1, borderRadius: 16, padding: 14, fontSize: 14 },
-  button: { borderRadius: 18, padding: 16, alignItems: 'center' },
+  button: {
+    borderRadius: 18,
+    padding: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 10,
+  },
   buttonText: { fontSize: 14, fontWeight: '600' },
 });

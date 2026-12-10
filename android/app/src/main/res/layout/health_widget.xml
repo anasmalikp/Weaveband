@@ -1,0 +1,34 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/health_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:padding="12dp"
+    android:background="@drawable/health_widget_background">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Weave Band" android:textColor="#82ADFF" android:textSize="16sp" android:fontFamily="sans-serif-medium" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="DAILY OVERVIEW" android:textColor="#969FB0" android:textSize="9sp" android:letterSpacing="0.12" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:layout_marginBottom="8dp" android:baselineAligned="false">
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageView android:id="@+id/widget_steps_ring" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="Steps goal progress" />
+            <TextView android:id="@+id/widget_steps" style="@style/HealthWidgetValue" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="—" />
+            <TextView style="@style/HealthWidgetLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Steps" />
+            <TextView android:id="@+id/widget_steps_date" style="@style/HealthWidgetLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Not synced" android:textSize="9sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageView android:id="@+id/widget_heart_ring" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="Saved heart rate" />
+            <TextView android:id="@+id/widget_heart" style="@style/HealthWidgetValue" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="—" />
+            <TextView style="@style/HealthWidgetLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Heart rate · bpm" />
+            <TextView android:id="@+id/widget_heart_date" style="@style/HealthWidgetLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Not recorded today" android:textSize="9sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageView android:id="@+id/widget_sleep_ring" android:layout_width="44dp" android:layout_height="44dp" android:contentDescription="Sleep goal progress" />
+            <TextView android:id="@+id/widget_sleep" style="@style/HealthWidgetValue" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="—" />
+            <TextView style="@style/HealthWidgetLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Sleep" />
+            <TextView android:id="@+id/widget_sleep_date" style="@style/HealthWidgetLabel" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="No recent session" android:textSize="9sp" />
+        </LinearLayout>
+    </LinearLayout>
+    <TextView android:id="@+id/widget_sync" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Open Weave Band to sync your band" android:textColor="#969FB0" android:textSize="10sp" android:maxLines="1" android:ellipsize="end" />
+</LinearLayout>

@@ -2,10 +2,16 @@ package com.pulseband;
 
 import android.Manifest;
 import android.bluetooth.*;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.location.LocationManager;
 import android.os.*;
+import android.provider.Settings;
+import android.telephony.TelephonyManager;
+import com.veepoo.protocol.model.enums.ESocailMsg;
 import com.facebook.react.bridge.*;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.inuker.bluetooth.library.Code;
@@ -32,18 +38,25 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   private String address;
   private int generation, operation;
   private boolean stopping;
+  private boolean disconnecting;
   private int sleepHistoryDays = 3;
   private Promise pending;
   private Runnable timeout;
   private IABleConnectStatusListener connectionListener;
   private final BandFeatures features;
   private final BandPreferences preferences;
+  private final java.util.concurrent.ExecutorService healthStorage =
+      java.util.concurrent.Executors.newSingleThreadExecutor();
+  private PwdData authenticatedData;
+  private boolean functionReady;
+  private BroadcastReceiver phoneReceiver;
 
   BandModule(ReactApplicationContext context) {
     super(context);
     features = new BandFeatures(context, handler, this::emit);
     preferences = new BandPreferences(context);
     context.addLifecycleEventListener(this);
+    PulseNotificationService.attach(this);
   }
 
   @Override
@@ -76,6 +89,7 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   private void state(String value) {
     WritableMap m = Arguments.createMap();
     m.putString("state", value);
+    if (address != null) m.putString("address", address);
     android.util.Log.i("PulseBand", "Connection state: " + value);
     emit("state", m);
   }
@@ -140,7 +154,7 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
       promise.reject("BLUETOOTH", e.getMessage());
       return false;
     }
-    if (pending != null || stopping || (measuring && requiresReady)) {
+    if (pending != null || stopping || disconnecting || (measuring && requiresReady)) {
       promise.reject("BUSY", "Wait for the current operation to finish.");
       return false;
     }
@@ -177,6 +191,8 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   }
 
   private void reset(String message) {
+    authenticatedData = null;
+    functionReady = false;
     features.reset();
     sleepHistoryDays = 3;
     generation++;
@@ -275,6 +291,8 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
           stopScan();
           address = mac;
           final int token = ++generation;
+          authenticatedData = null;
+          functionReady = false;
           state("connecting");
           sdk.registerConnectStatusListener(mac, connectionListener);
           sdk.connectDevice(
@@ -326,20 +344,8 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
                                         reset("Authentication failed");
                                         return;
                                       }
-                                      ready = true;
-                                      try {
-                                        preferences.rememberConnection(mac, password);
-                                      } catch (Exception storage) {
-                                        error(
-                                            "Connected, but this phone could not remember the"
-                                                + " band.");
-                                      }
-                                      WritableMap m = Arguments.createMap();
-                                      m.putString("firmware", data.getDeviceVersion());
-                                      m.putInt("deviceNumber", data.getDeviceNumber());
-                                      emit("info", m);
-                                      state("connected");
-                                      finish(null);
+                                      authenticatedData = data;
+                                      completeAuthentication(token, mac, password);
                                     });
                               }
 
@@ -362,6 +368,10 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
                                         sleepHistoryDays = Math.min(7, data.getWathcDay());
                                       if (token == generation)
                                         features.setHistoryDays(data.getWathcDay());
+                                      if (token == generation) {
+                                        functionReady = true;
+                                        completeAuthentication(token, mac, password);
+                                      }
                                     });
                               }
 
@@ -391,6 +401,142 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
                             password,
                             true);
                       }));
+        });
+  }
+
+  private void completeAuthentication(int token, String mac, String password) {
+    if (token != generation || ready || authenticatedData == null || !functionReady) return;
+    ready = true;
+    try {
+      preferences.rememberConnection(mac, password, resolvedDeviceName(mac));
+    } catch (Exception storage) {
+      error("Connected, but this phone could not remember the band.");
+    }
+    WritableMap m = Arguments.createMap();
+    m.putString("firmware", authenticatedData.getDeviceVersion());
+    m.putInt("deviceNumber", authenticatedData.getDeviceNumber());
+    emit("info", m);
+    android.util.Log.i(
+        "PulseBand",
+        "Band ready: deviceNumber="
+            + authenticatedData.getDeviceNumber()
+            + " firmware="
+            + authenticatedData.getDeviceVersion());
+    state("connected");
+    finish(null);
+  }
+
+  private String resolvedDeviceName(String mac) {
+    try {
+      BluetoothManager manager =
+          (BluetoothManager) getReactApplicationContext().getSystemService(Context.BLUETOOTH_SERVICE);
+      BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+      if (adapter != null && mac != null) {
+        String bleName = adapter.getRemoteDevice(mac).getName();
+        if (bleName != null && !bleName.trim().isEmpty()) return bleName.trim();
+      }
+    } catch (SecurityException ignored) {
+    } catch (Exception ignored) {
+    }
+    String cached =
+        com.veepoo.protocol.shareprence.VpSpGetUtil.getVpSpVariInstance(
+                getReactApplicationContext())
+            .getDeviceName();
+    return cached == null ? "" : cached.trim();
+  }
+
+  @ReactMethod
+  public void getHealthCache(String mac, Promise promise) {
+    healthStorage.execute(
+        () -> {
+          try {
+            if (!BluetoothAdapter.checkBluetoothAddress(mac))
+              throw new Exception("Invalid band address");
+            WritableMap cached = preferences.healthCache(mac);
+            android.util.Log.i(
+                "PulseBand",
+                "Health cache restored: " + (cached == null ? "empty" : "saved data available"));
+            promise.resolve(cached);
+          } catch (Exception e) {
+            promise.reject("HEALTH_STORAGE", e.getMessage());
+          }
+        });
+  }
+
+  @ReactMethod
+  public void getStepValidationTests(String mac, Promise promise) {
+    healthStorage.execute(() -> {
+      try {
+        if (!BluetoothAdapter.checkBluetoothAddress(mac)) throw new Exception("Invalid band address");
+        promise.resolve(preferences.stepValidationTests(mac));
+      } catch (Exception error) { promise.reject("STEP_TEST_STORAGE", error.getMessage()); }
+    });
+  }
+
+  @ReactMethod
+  public void saveStepValidationTests(String mac, String json, Promise promise) {
+    healthStorage.execute(() -> {
+      try {
+        if (!BluetoothAdapter.checkBluetoothAddress(mac)) throw new Exception("Invalid band address");
+        preferences.saveStepValidationTests(mac, json);
+        promise.resolve(null);
+      } catch (Exception error) { promise.reject("STEP_TEST_STORAGE", error.getMessage()); }
+    });
+  }
+
+  @ReactMethod
+  public void requestHomeWidget(Promise promise) {
+    handler.post(
+        () -> {
+          try {
+            android.appwidget.AppWidgetManager manager =
+                android.appwidget.AppWidgetManager.getInstance(getReactApplicationContext());
+            if (Build.VERSION.SDK_INT < 26 || !manager.isRequestPinAppWidgetSupported()) {
+              promise.resolve(false);
+              return;
+            }
+            promise.resolve(
+                manager.requestPinAppWidget(
+                    new android.content.ComponentName(
+                        getReactApplicationContext(), PulseBandWidget.class),
+                    null,
+                    null));
+          } catch (Exception error) {
+            promise.reject("WIDGET", "Open your home screen's Widgets menu and choose Weave Band.");
+          }
+        });
+  }
+
+  @ReactMethod
+  public void saveHealthCache(String mac, ReadableMap snapshot, Promise promise) {
+    final JSONObject copy = new JSONObject(snapshot.toHashMap());
+    healthStorage.execute(
+        () -> {
+          try {
+            if (!mac.equals(preferences.address()))
+              throw new Exception("The paired band changed; sync was stopped");
+            preferences.saveHealthCache(mac, copy);
+            try {
+              PulseBandWidget.updateAll(getReactApplicationContext());
+            } catch (Exception ignored) {
+              /* Widget failure must not invalidate a saved batch. */
+            }
+            JSONObject datasets = copy.optJSONObject("datasets");
+            StringBuilder counts = new StringBuilder("Health cache committed:");
+            if (datasets != null) {
+              java.util.Iterator<String> keys = datasets.keys();
+              while (keys.hasNext()) {
+                String key = keys.next();
+                JSONArray rows = datasets.optJSONArray(key);
+                if (rows != null) counts.append(' ').append(key).append('=').append(rows.length());
+              }
+            }
+            counts.append(" hasSuccessfulSync=").append(copy.has("lastSuccessAt"));
+            android.util.Log.i("PulseBand", counts.toString());
+            promise.resolve(null);
+          } catch (Exception e) {
+            promise.reject("HEALTH_STORAGE", e.getMessage());
+          }
         });
   }
 
@@ -488,6 +634,20 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
           }
           try {
             WritableMap capabilities = features.capabilities(sdk);
+            android.util.Log.i(
+                "PulseBand",
+                "History capabilities: protocol="
+                    + capabilities.getInt("originProtocolVersion")
+                    + " days="
+                    + capabilities.getInt("historyDays")
+                    + " hrvHistory="
+                    + capabilities.getBoolean("hrvHistory")
+                    + " oxygenHistory="
+                    + capabilities.getBoolean("oxygenHistory")
+                    + " temperatureHistory="
+                    + capabilities.getBoolean("temperatureHistory")
+                    + " manualHistory="
+                    + capabilities.getBoolean("manualHistory"));
             try {
               preferences.capabilities(address, capabilities);
             } catch (Exception ignored) {
@@ -504,7 +664,7 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
     handler.post(
         () -> {
           int deadline =
-              action.equals("measure") ? 90000 : action.endsWith("History") ? 20000 : 12000;
+              action.equals("measure") ? 90000 : action.endsWith("History") ? 60000 : 12000;
           if (!begin(promise, true, deadline)) return;
           android.util.Log.i("PulseBand", "Command: " + action);
           FeatureRequest request = new FeatureRequest(generation, operation, action, options);
@@ -651,6 +811,16 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
                         if (token != generation || request != operation) return;
                         WritableMap m = Arguments.createMap();
                         m.putDouble("steps", data.getStep());
+                        m.putDouble("recordedAt", System.currentTimeMillis());
+                        m.putString("address", address);
+                        m.putInt("calcType", data.getCalcType());
+                        m.putInt("triaxialX", data.getTriaxialX());
+                        m.putInt("triaxialY", data.getTriaxialY());
+                        m.putInt("triaxialZ", data.getTriaxialZ());
+                        if (authenticatedData != null) {
+                          m.putString("firmware", authenticatedData.getDeviceVersion());
+                          m.putInt("deviceNumber", authenticatedData.getDeviceNumber());
+                        }
                         m.putDouble("distance", data.getDis());
                         m.putDouble("calories", data.getKcal());
                         finish(m);
@@ -669,6 +839,19 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
 
   @ReactMethod
   public void readSleep(Promise promise) {
+    readSleepWindow(-1, promise);
+  }
+
+  @ReactMethod
+  public void readSleepDay(double day, Promise promise) {
+    if (!Double.isFinite(day) || day != Math.floor(day) || day < 0 || day >= sleepHistoryDays) {
+      promise.reject("INPUT", "Sleep day is outside band retention");
+      return;
+    }
+    readSleepWindow((int) day, promise);
+  }
+
+  private void readSleepWindow(int selectedDay, Promise promise) {
     handler.post(
         () -> {
           if (!begin(promise, true, 30000)) return;
@@ -775,7 +958,7 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
                         });
                   }
                 },
-                new ReadSleepSetting(0, false, days));
+                new ReadSleepSetting(Math.max(0, selectedDay), selectedDay >= 0, days));
           } catch (Exception e) {
             fail("SLEEP", "Could not read sleep history: " + e.getMessage());
           }
@@ -904,18 +1087,194 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   public void disconnect(Promise promise) {
     handler.post(
         () -> {
+          if (disconnecting) {
+            promise.reject("BUSY", "The band is still being released from Bluetooth.");
+            return;
+          }
+          disconnecting = true;
+          final String mac = address != null ? address : preferences.address();
           stopHeartInternal(null);
           try {
             preferences.setAutoReconnect(false);
-          } catch (Exception ignored) {
+          } catch (Exception storage) {
+            error(
+                "The band will disconnect, but automatic reconnection could not be disabled in"
+                    + " storage.");
+          }
+          // The vendor demo releases classic Bluetooth separately from the BLE link.
+          // Its disconnectBT implementation also requests removal of the paired bond.
+          if (initialized && mac != null) {
+            try {
+              sdk.disconnectBT(mac, new IDeviceBTConnectionListener() {});
+            } catch (Exception ignored) {
+              /* Report any remaining bond below. */
+            }
           }
           reset("Disconnected");
-          promise.resolve(null);
+          finishDisconnect(mac, promise, System.currentTimeMillis() + 5000);
+        });
+  }
+
+  private void finishDisconnect(String mac, Promise promise, long deadline) {
+    try {
+      BluetoothManager manager =
+          (BluetoothManager)
+              getReactApplicationContext().getSystemService(Context.BLUETOOTH_SERVICE);
+      BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+      BluetoothDevice device = adapter != null && mac != null ? adapter.getRemoteDevice(mac) : null;
+      boolean bonded = device != null && device.getBondState() != BluetoothDevice.BOND_NONE;
+      boolean released =
+          device == null
+              || !adapter.isEnabled()
+              || manager.getConnectionState(device, BluetoothProfile.GATT)
+                  == BluetoothProfile.STATE_DISCONNECTED;
+      if ((!released || bonded) && System.currentTimeMillis() < deadline) {
+        handler.postDelayed(() -> finishDisconnect(mac, promise, deadline), 250);
+        return;
+      }
+      WritableMap result = Arguments.createMap();
+      result.putBoolean("manualForgetRequired", bonded || !released);
+      result.putBoolean("released", released);
+      disconnecting = false;
+      promise.resolve(result);
+    } catch (Exception restricted) {
+      WritableMap result = Arguments.createMap();
+      result.putBoolean("manualForgetRequired", true);
+      result.putBoolean("released", false);
+      disconnecting = false;
+      promise.resolve(result);
+    }
+  }
+
+  @ReactMethod
+  public void openBluetoothSettings(Promise promise) {
+    try {
+      getReactApplicationContext()
+          .startActivity(
+              new android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                  .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+      promise.resolve(null);
+    } catch (Exception e) {
+      promise.reject(
+          "BLUETOOTH_SETTINGS", "Open Android Settings → Bluetooth and unpair your band.");
+    }
+  }
+
+  @ReactMethod
+  public void getAccountState(Promise promise) {
+    try {
+      promise.resolve(preferences.readAccount());
+    } catch (Exception e) {
+      promise.resolve(null);
+    }
+  }
+
+  @ReactMethod
+  public void setAccountState(String json, Promise promise) {
+    try {
+      preferences.writeAccount(json);
+      promise.resolve(null);
+    } catch (Exception e) {
+      promise.reject("ACCOUNT_STORAGE", e.getMessage());
+    }
+  }
+
+  private void registerCallReceiver() {
+    if (phoneReceiver != null || !preferences.callAlerts()) return;
+    if (getReactApplicationContext().checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+        != PackageManager.PERMISSION_GRANTED) return;
+    phoneReceiver =
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context context, Intent intent) {
+            if (!ready || !preferences.callAlerts()) return;
+            String state = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+            if (TelephonyManager.EXTRA_STATE_RINGING.equals(state)) {
+              String number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+              features.sendCallAlert("Incoming call", number);
+            } else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)
+                || TelephonyManager.EXTRA_STATE_IDLE.equals(state)) {
+              features.clearCallAlert();
+            }
+          }
+        };
+    IntentFilter filter = new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
+    if (Build.VERSION.SDK_INT >= 33) {
+      getReactApplicationContext().registerReceiver(phoneReceiver, filter, Context.RECEIVER_EXPORTED);
+    } else {
+      getReactApplicationContext().registerReceiver(phoneReceiver, filter);
+    }
+  }
+
+  private void unregisterCallReceiver() {
+    if (phoneReceiver != null) {
+      try {
+        getReactApplicationContext().unregisterReceiver(phoneReceiver);
+      } catch (Exception ignored) {
+      }
+      phoneReceiver = null;
+    }
+  }
+
+  void onMessageNotification(ESocailMsg type, String title, String body) {
+    handler.post(
+        () -> {
+          if (!ready || !preferences.callAlerts()) return;
+          if (type == ESocailMsg.SMS) features.sendSmsAlert(title, body);
+          else features.sendSocialAlert(type, title, body);
+        });
+  }
+
+  @ReactMethod
+  public void isNotificationAccessEnabled(Promise promise) {
+    try {
+      String flat =
+          Settings.Secure.getString(
+              getReactApplicationContext().getContentResolver(), "enabled_notification_listeners");
+      String pkg = getReactApplicationContext().getPackageName();
+      promise.resolve(flat != null && flat.contains(pkg));
+    } catch (Exception e) {
+      promise.resolve(false);
+    }
+  }
+
+  @ReactMethod
+  public void openNotificationAccessSettings(Promise promise) {
+    try {
+      getReactApplicationContext()
+          .startActivity(
+              new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      promise.resolve(null);
+    } catch (Exception e) {
+      promise.reject("NOTIFICATION_ACCESS", "Open Android Settings → Notification access.");
+    }
+  }
+
+  @ReactMethod
+  public void getCallAlertsEnabled(Promise promise) {
+    promise.resolve(preferences.callAlerts());
+  }
+
+  @ReactMethod
+  public void setCallAlertsEnabled(boolean enabled, Promise promise) {
+    handler.post(
+        () -> {
+          try {
+            preferences.setCallAlerts(enabled);
+            if (enabled) registerCallReceiver();
+            else unregisterCallReceiver();
+            promise.resolve(enabled);
+          } catch (Exception e) {
+            promise.reject("CALL_ALERTS", e.getMessage());
+          }
         });
   }
 
   @Override
-  public void onHostResume() {}
+  public void onHostResume() {
+    handler.post(this::registerCallReceiver);
+  }
 
   @Override
   public void onHostPause() {
@@ -941,6 +1300,9 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
 
   @Override
   public void invalidate() {
+    unregisterCallReceiver();
+    PulseNotificationService.detach(this);
+    healthStorage.shutdown();
     handler.post(
         () -> {
           stopHeartInternal(null);

@@ -83,6 +83,9 @@ final class BandFeatures {
     m.putBoolean("temperature", support.isSupportReadTempture());
     m.putBoolean("temperatureMeasure", support.isSupportCheckTemptureByApp());
     m.putBoolean("hrv", support.isSupportHRV());
+    m.putBoolean("hrvHistory", support.isSupportAllDayHRV());
+    m.putBoolean("oxygenHistory", support.supportSpo2hAllDay());
+    m.putBoolean("temperatureHistory", support.isSupportReadTempture());
     m.putBoolean("hrvMeasure", support.isSupportHrvAppDetect());
     m.putBoolean("ecgDevice", support.isSupportECG());
     m.putBoolean("ecgMultiLead", support.isSupportEcgMultiLead());
@@ -110,6 +113,9 @@ final class BandFeatures {
     m.putBoolean("sosContacts", support.isSupportSOSContactFunction());
     m.putBoolean("precisionSleep", support.isSupportPreciseSleep());
     m.putInt("historyDays", historyDays);
+    m.putInt("originProtocolVersion", support.getOriginProtocolVersion());
+    m.putInt("cpuType", support.getCPUType());
+    m.putBoolean("singleDayHistory", true);
     attach();
     return m;
   }
@@ -130,6 +136,24 @@ final class BandFeatures {
                   emit.accept("deviceFeature", event);
                 });
     sdk.settingSOSListener(() -> report.accept("sos", null));
+    sdk.settingFindPhoneListener(
+        new IFindPhonelistener() {
+          @Override
+          public void findPhone() {
+            report.accept("buttonEvent", Collections.singletonMap("action", "findPhone"));
+          }
+
+          @Override
+          public void deviceFindingCYPhone() {
+            report.accept("buttonEvent", Collections.singletonMap("action", "findPhone"));
+          }
+        });
+    sdk.settingDeviceControlPhone(
+        listener(
+            IDeviceControlPhoneModelState.class,
+            (name, args) ->
+                report.accept(
+                    "buttonEvent", Collections.singletonMap("action", name))));
     if (support.isSupportSportStatus())
       sdk.setSportControlReportListener(data -> report.accept("workout", data));
     if (support.isSupportRemindEvent())
@@ -202,13 +226,13 @@ final class BandFeatures {
         measure(options.getString("kind"), r);
         break;
       case "heartHistory":
-        daily(r, false);
+        daily(r, false, options);
         break;
       case "dailyHistory":
-        daily(r, false);
+        daily(r, false, options);
         break;
       case "metricHistory":
-        metricHistory(options.getString("kind"), r);
+        metricHistory(options.getString("kind"), options, r);
         break;
       case "manualHistory":
         manual(r);
@@ -342,9 +366,77 @@ final class BandFeatures {
         eventRequest = r;
         sdk.readHistoricalDataReminderEvents(r::write, ERemindEvent.ALL, 0);
         break;
+      case "enableCallAlerts":
+        enableCallAlerts(options.getBoolean("enabled"), r);
+        break;
       default:
         throw new IllegalArgumentException("Unknown device action.");
     }
+  }
+
+  void sendCallAlert(String name, String number) {
+    if (sdk == null) return;
+    String label = (name == null || name.isEmpty()) ? "Incoming call" : name;
+    String phone = (number == null || number.isEmpty()) ? "Call" : number;
+    sdk.sendSocialMsgContent(
+        code -> {}, new ContentPhoneSetting(ESocailMsg.PHONE, label, phone));
+  }
+
+  void clearCallAlert() {
+    if (sdk == null) return;
+    sdk.offhookOrIdlePhone(code -> {});
+  }
+
+  void sendSmsAlert(String sender, String body) {
+    if (sdk == null) return;
+    String who = (sender == null || sender.isEmpty()) ? "Message" : sender;
+    String text = (body == null || body.isEmpty()) ? "New message" : body;
+    sdk.sendSocialMsgContent(
+        code -> {}, new ContentSmsSetting(ESocailMsg.SMS, who, who, text));
+  }
+
+  void sendSocialAlert(ESocailMsg app, String title, String body) {
+    if (sdk == null) return;
+    String who = (title == null || title.isEmpty()) ? "Notification" : title;
+    String text = (body == null || body.isEmpty()) ? "New message" : body;
+    sdk.sendSocialMsgContent(
+        code -> {}, new ContentSocailSetting(app, who, text));
+  }
+
+  private void enableCallAlerts(boolean enabled, BandModule.FeatureRequest r) {
+    sdk.readSocialMsg(
+        r::write,
+        new ISocialMsgDataListener() {
+          @Override
+          public void onSocialMsgSupportDataChange(FunctionSocailMsgData data) {
+            FunctionSocailMsgData next = data == null ? new FunctionSocailMsgData() : data;
+            EFunctionStatus state =
+                enabled ? EFunctionStatus.SUPPORT_OPEN : EFunctionStatus.SUPPORT_CLOSE;
+            next.setPhone(state);
+            next.setMsg(state);
+            next.setWhats(state);
+            sdk.settingSocialMsg(
+                code ->
+                    r.post(
+                        () -> {
+                          if (code == Code.REQUEST_SUCCESS) r.resolve(enabled);
+                          else r.reject("Band did not confirm phone call alert setting.");
+                        }),
+                new ISocialMsgDataListener() {
+                  @Override
+                  public void onSocialMsgSupportDataChange(FunctionSocailMsgData d) {}
+
+                  @Override
+                  public void onSocialMsgSupportDataChange2(FunctionSocailMsgData d) {}
+                },
+                next);
+          }
+
+          @Override
+          public void onSocialMsgSupportDataChange2(FunctionSocailMsgData data) {
+            onSocialMsgSupportDataChange(data);
+          }
+        });
   }
 
   private void measure(String kind, BandModule.FeatureRequest r) {
@@ -526,7 +618,15 @@ final class BandFeatures {
                 }));
   }
 
-  private void metricHistory(String kind, BandModule.FeatureRequest r) {
+  private ReadOriginSetting historySetting(ReadableMap options) {
+    boolean oneDay = options.hasKey("day");
+    int day = oneDay ? options.getInt("day") : 0;
+    if (day < 0 || day >= historyDays)
+      throw new IllegalArgumentException("History day is outside band retention");
+    return new ReadOriginSetting(day, 1, oneDay, historyDays);
+  }
+
+  private void metricHistory(String kind, ReadableMap options, BandModule.FeatureRequest r) {
     List<WritableMap> result = new ArrayList<>();
     BiConsumer<String, Object[]> cb =
         (name, args) ->
@@ -553,7 +653,7 @@ final class BandFeatures {
                       if (!v.toHashMap().isEmpty()) add(result, kind, d.getmTime(), v);
                     }
                 });
-    ReadOriginSetting setting = new ReadOriginSetting(0, 1, false, historyDays);
+    ReadOriginSetting setting = historySetting(options);
     switch (kind) {
       case "hrv":
         require(support.isSupportHRV());
@@ -573,7 +673,7 @@ final class BandFeatures {
     }
   }
 
-  private void daily(BandModule.FeatureRequest r, boolean heartOnly) {
+  private void daily(BandModule.FeatureRequest r, boolean heartOnly, ReadableMap options) {
     List<WritableMap> result = new ArrayList<>();
     BiConsumer<String, Object[]> cb =
         (name, args) ->
@@ -609,7 +709,7 @@ final class BandFeatures {
         version == 3 || version == 5
             ? listener(IOriginData3Listener.class, cb)
             : listener(IOriginDataListener.class, cb);
-    sdk.readOriginDataBySetting(r::write, l, new ReadOriginSetting(0, 1, true, historyDays));
+    sdk.readOriginDataBySetting(r::write, l, historySetting(options));
   }
 
   private static void addDailyRecord(List<WritableMap> result, OriginData data, boolean heartOnly) {
@@ -625,6 +725,9 @@ final class BandFeatures {
 
   private static void addDaily(List<WritableMap> result, OriginData d) {
     WritableMap v = Arguments.createMap();
+    if (d.getStepValue() >= 0) v.putInt("steps", d.getStepValue());
+    if (d.getDisValue() >= 0) v.putDouble("distance", d.getDisValue());
+    if (d.getCalValue() >= 0) v.putDouble("calories", d.getCalValue());
     positive(v, "heartRate", d.getRateValue(), 254);
     positive(v, "systolic", d.getHighValue(), 300);
     positive(v, "diastolic", d.getLowValue(), 200);
@@ -661,12 +764,38 @@ final class BandFeatures {
                         r.progress("history", Math.round((Float) args[0] * 100));
                       else if (args.length > 0 && args[0] instanceof List)
                         for (Object data : (List<?>) args[0]) {
-                          if (result.size() >= 2500) break;
+                          if (result.size() >= 20000)
+                            throw new IllegalStateException(
+                                "Manual history exceeded safe batch size");
                           WritableMap record = snapshot(data);
                           record.putString("kind", name);
+                          if (!record.hasKey("timeStamp") || record.getDouble("timeStamp") <= 0)
+                            throw new IllegalStateException(
+                                "Manual record has no recording timestamp");
+                          TimeData time =
+                              TimeData.getTimeBeanByTimestampSecond(
+                                  (int) record.getDouble("timeStamp"));
+                          record.putString("date", time.getDateForDb());
+                          record.putString("clock", time.getClockAndSecond());
+                          WritableMap values = snapshot(data);
+                          alias(values, "bloodGlucoseValue", "glucose");
+                          alias(values, "bloodGlucose", "glucose");
+                          alias(values, "bloodOxygenValue", "oxygen");
+                          alias(values, "bloodOxygen", "oxygen");
+                          alias(values, "pressure", "stress");
+                          if (name.equals("onBloodComponentManualDataChange")) {
+                            WritableMap nested = Arguments.createMap();
+                            nested.putMap("bloodComponents", values);
+                            record.putMap("values", nested);
+                          } else record.putMap("values", values);
                           result.add(record);
                         }
                     })));
+  }
+
+  private static void alias(WritableMap values, String from, String to) {
+    if (!values.hasKey(to) && values.hasKey(from) && values.getType(from) == ReadableType.Number)
+      values.putDouble(to, values.getDouble(from));
   }
 
   private void workouts(BandModule.FeatureRequest r) {
@@ -1265,7 +1394,9 @@ final class BandFeatures {
   }
 
   private static void add(List<WritableMap> list, String kind, TimeData time, WritableMap values) {
-    if (list.size() >= 2500) return;
+    if (list.size() >= 20000)
+      throw new IllegalStateException(
+          "History exceeded the safe batch size; sync was not completed");
     WritableMap m = Arguments.createMap();
     m.putString("kind", kind);
     m.putMap("values", values);

@@ -30,14 +30,14 @@ Write-Host "Wireless device ready: $($profile.address)"
 if($Action -eq 'install') {
   if(!$Apk) {
     $abi=(Invoke-Adb -Arguments @('-s',$profile.address,'shell','getprop','ro.product.cpu.abi') | Out-String).Trim()
-    $specific=Join-Path $projectRoot "artifacts/PulseBand-$abi-latest.apk"
-    $universal=Join-Path $projectRoot 'artifacts/PulseBand-latest.apk'
+    $specific=Join-Path $projectRoot "artifacts/WeaveBand-$abi-latest.apk"
+    $universal=Join-Path $projectRoot 'artifacts/WeaveBand-latest.apk'
     # Never install an older ABI-specific artifact instead of a newer universal build.
     $Apk=if((Test-Path -LiteralPath $specific) -and
       (Get-Item -LiteralPath $specific).LastWriteTimeUtc -ge (Get-Item -LiteralPath $universal).LastWriteTimeUtc) { $specific } else { $universal }
   }
   if(!(Test-Path -LiteralPath $Apk)) { throw "APK not found: $Apk" }
   Invoke-Adb -Arguments @('-s',$profile.address,'install','-r',$Apk) | Out-Host
-  Invoke-Adb -Arguments @('-s',$profile.address,'shell','am','start','-n','com.pulseband/.MainActivity') | Out-Host
+  Invoke-Adb -Arguments @('-s',$profile.address,'shell','am','start','-n','com.weaveband/.MainActivity') | Out-Host
 }
 
