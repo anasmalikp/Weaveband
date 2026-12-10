@@ -1653,6 +1653,9 @@ function Dashboard() {
               );
             }}
             currentBandName={bandLabel}
+            syncedBands={syncedBands}
+            connectedAddress={connected ? remembered?.address : undefined}
+            onOpenDevices={() => setAccountOpen(true)}
             onBandNameSaved={name => {
               const current = rememberedRef.current;
               if (!current) return;

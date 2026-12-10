@@ -32,7 +32,7 @@ import {
 } from './heartHistory';
 import type { WorkoutSummary } from './workouts';
 import type { SavedDeviceSettings } from './savedSettings';
-import type { UserProfile } from './cloudSync';
+import type { SyncedBandSummary, UserProfile } from './cloudSync';
 import WheelPicker from './WheelPicker';
 import ResultModal, { type SaveFeedback } from './ResultModal';
 import { FitnessTile, tilePalette } from './UiGraphics';
@@ -53,6 +53,9 @@ import {
 } from './health';
 type Props = {
   currentBandName?: string;
+  syncedBands?: SyncedBandSummary[];
+  connectedAddress?: string;
+  onOpenDevices?: () => void;
   onBandNameSaved?: (name: string) => void;
   sharedHistory?: DeviceRecord[];
   sharedSyncedAt?: number;
@@ -112,9 +115,14 @@ const savedActions: Record<string, string> = {
   setWomen: 'Cycle settings',
   safety: 'Safety mode',
   setSOSContact: 'SOS contact',
+  addContact: 'Emergency contact',
+  deleteContact: 'Emergency contact',
 };
 export default function DeviceFeatures({
   currentBandName,
+  syncedBands,
+  connectedAddress,
+  onOpenDevices,
   onBandNameSaved,
   sharedHistory,
   sharedSyncedAt,
@@ -189,6 +197,9 @@ export default function DeviceFeatures({
     savedSettings?.bandName,
   );
   const [renameOpen, setRenameOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
   const displayBandName =
     bandName ||
     (currentBandName && currentBandName !== 'Fitness Band'
@@ -1281,6 +1292,103 @@ export default function DeviceFeatures({
         <>
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel="Devices"
+            testID="settings-devices-row"
+            onPress={() => setDevicesOpen(true)}
+            style={[s.card, s.renameRowCard]}
+          >
+            <View style={s.renameRowCopy}>
+              <Text style={s.caption}>DEVICES</Text>
+              <Text style={s.title} numberOfLines={1}>
+                {syncedBands?.length
+                  ? `${syncedBands.length} ${
+                      syncedBands.length === 1 ? 'device' : 'devices'
+                    }`
+                  : displayBandName}
+              </Text>
+              <Text style={s.muted}>
+                {connected
+                  ? `Connected to ${displayBandName} · Tap to view devices`
+                  : 'Tap to view paired and synced devices'}
+              </Text>
+            </View>
+            <Text style={s.renameChevron}>›</Text>
+          </Pressable>
+          {devicesOpen && (
+            <Modal
+              visible
+              transparent
+              animationType="fade"
+              onRequestClose={() => setDevicesOpen(false)}
+            >
+              <View style={s.modalBackdrop}>
+                <View style={[s.card, s.modalCard]}>
+                  <Text style={s.title}>Devices</Text>
+                  <View style={s.record}>
+                    <Text style={s.caption}>CURRENT BAND</Text>
+                    <Text style={s.value}>{displayBandName}</Text>
+                    <Text style={s.muted}>
+                      {connected
+                        ? `Connected${
+                            connectedAddress ? ` · ${connectedAddress}` : ''
+                          }`
+                        : 'Not currently connected'}
+                    </Text>
+                  </View>
+                  {!!syncedBands?.length && (
+                    <View style={s.record}>
+                      <Text style={s.caption}>ACCOUNT DEVICES</Text>
+                      {syncedBands.map(item => {
+                        const isLive = item.bandAddress === connectedAddress;
+                        const isPaired = item.isPaired !== false;
+                        return (
+                          <View key={item.bandAddress} style={s.row}>
+                            <View style={s.renameRowCopy}>
+                              <Text style={s.value} numberOfLines={1}>
+                                {item.bandName || 'Fitness Band'}
+                              </Text>
+                              <Text style={s.caption}>{item.bandAddress}</Text>
+                            </View>
+                            <Text style={s.caption}>
+                              {isLive
+                                ? 'Connected'
+                                : isPaired
+                                ? 'Paired'
+                                : 'Unpaired'}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
+                  {onOpenDevices && (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setDevicesOpen(false);
+                        onOpenDevices();
+                      }}
+                      style={s.button}
+                    >
+                      <Text style={s.buttonText}>
+                        Manage & switch devices
+                      </Text>
+                    </Pressable>
+                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close devices"
+                    onPress={() => setDevicesOpen(false)}
+                    style={s.button}
+                  >
+                    <Text style={s.buttonText}>Close</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </Modal>
+          )}
+          <Pressable
+            accessibilityRole="button"
             accessibilityLabel={`Band name: ${displayBandName}`}
             testID="rename-band-row"
             onPress={() => {
@@ -1478,6 +1586,61 @@ export default function DeviceFeatures({
               }
             />
           )}
+          {(() => {
+            const fallEntry = customAuto?.fallDetection as
+              | DeviceRecord
+              | undefined;
+            const fallSupported =
+              fallEntry?.supported === true || allowed('fallDetection');
+            if (!connected && !fallEntry) return null;
+            return (
+              <View style={s.card} testID="fall-detection-card">
+                <Text style={s.title}>Fall detection</Text>
+                {fallEntry?.supported === true ? (
+                  <View style={s.row}>
+                    <Text style={s.muted}>Enable fall detection on band</Text>
+                    <SlideSwitch
+                      label="Fall detection"
+                      value={Boolean(fallEntry.enabled)}
+                      disabled={locked}
+                      colors={colors}
+                      onChange={enabled =>
+                        command(
+                          'setCustomAuto',
+                          { fallDetection: enabled },
+                          value => {
+                            setCustomAuto(previous =>
+                              mergeCustomAuto(previous, value),
+                            );
+                            const entry =
+                              value && typeof value === 'object'
+                                ? ((value as DeviceRecord).fallDetection as
+                                    | DeviceRecord
+                                    | undefined)
+                                : undefined;
+                            if (
+                              entry?.supported !== true ||
+                              entry.enabled !== enabled
+                            )
+                              throw new Error(
+                                'The band did not confirm fall detection.',
+                              );
+                          },
+                          true,
+                        )
+                      }
+                    />
+                  </View>
+                ) : (
+                  <Text style={s.muted}>
+                    {fallSupported
+                      ? 'Pull down to refresh band settings before toggling fall detection.'
+                      : 'Fall detection is not reported as supported by this band firmware.'}
+                  </Text>
+                )}
+              </View>
+            );
+          })()}
           {(allowed('heartAlert') || (!connected && !!alert)) && (
             <View style={s.card}>
               <Text style={s.title}>Heart-rate alerts</Text>
@@ -1722,14 +1885,62 @@ export default function DeviceFeatures({
             <View style={s.card}>
               <Text style={s.title}>Emergency contacts</Text>
               <Text style={s.muted}>
-                Choose which contacts stored on your band should be an SOS
-                contact.
+                Add emergency contacts to your band and choose who receives SOS
+                alerts.
               </Text>
+              {allowed('contacts') && (
+                <View style={s.record}>
+                  <View style={s.field}>
+                    <Text style={s.caption}>Contact name</Text>
+                    <TextInput
+                      accessibilityLabel="Emergency contact name"
+                      value={contactName}
+                      onChangeText={setContactName}
+                      placeholder="e.g. Mom"
+                      placeholderTextColor={colors.caption}
+                      editable={!locked}
+                      style={s.input}
+                    />
+                  </View>
+                  <View style={s.field}>
+                    <Text style={s.caption}>Phone number</Text>
+                    <TextInput
+                      accessibilityLabel="Emergency contact phone"
+                      value={contactPhone}
+                      onChangeText={setContactPhone}
+                      placeholder="+1 555 0100"
+                      placeholderTextColor={colors.caption}
+                      keyboardType="phone-pad"
+                      editable={!locked}
+                      style={s.input}
+                    />
+                  </View>
+                  {button(
+                    'Add emergency contact',
+                    () =>
+                      command(
+                        'addContact',
+                        {
+                          name: contactName.trim(),
+                          phoneNumber: contactPhone.trim(),
+                          sos: true,
+                        },
+                        value => {
+                          setContacts(asRecords(value));
+                          setContactName('');
+                          setContactPhone('');
+                        },
+                      ),
+                    allowed('contacts') &&
+                      contactName.trim().length > 0 &&
+                      contactPhone.trim().length > 0,
+                  )}
+                </View>
+              )}
 
               {contacts?.length === 0 && (
                 <Text style={s.caption}>
-                  No contacts on the band. Add them with its companion app
-                  first.
+                  No emergency contacts saved on the band yet.
                 </Text>
               )}
               {contacts?.map(item => (
@@ -1758,6 +1969,16 @@ export default function DeviceFeatures({
                           ),
                       ),
                     allowed('sosContacts') && item.supportSOS === true,
+                  )}
+                  {button(
+                    'Remove contact',
+                    () =>
+                      command(
+                        'deleteContact',
+                        { id: item.contactID },
+                        value => setContacts(asRecords(value)),
+                      ),
+                    allowed('contacts'),
                   )}
                 </View>
               ))}

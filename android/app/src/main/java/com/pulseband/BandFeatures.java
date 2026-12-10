@@ -338,6 +338,12 @@ final class BandFeatures {
       case "readContacts":
         contact(null, r);
         break;
+      case "addContact":
+        addContact(options, r);
+        break;
+      case "deleteContact":
+        deleteContact(options, r);
+        break;
       case "setSOSContact":
         contact(options, r);
         break;
@@ -970,6 +976,11 @@ final class BandFeatures {
         customEntry(
             d.getBloodComponentDetect(),
             d.getBloodComponentDetect() != null && d.getBloodComponentDetect().isOpen()));
+    m.putMap(
+        "fallDetection",
+        customEntry(
+            d.getFallDetection(),
+            d.getFallDetection() != null && d.getFallDetection().isOpen()));
     return m;
   }
 
@@ -997,7 +1008,9 @@ final class BandFeatures {
     if (customSetting == null)
       throw new IllegalArgumentException("Read custom monitoring settings before editing.");
     for (String key :
-        new String[] {"heart", "bp", "hrv", "temperature", "stress", "glucose", "bloodComponents"})
+        new String[] {
+          "heart", "bp", "hrv", "temperature", "stress", "glucose", "bloodComponents", "fallDetection"
+        })
       if (o.hasKey(key) && !AutoDetectState.supports(customSetting, key))
         throw new IllegalArgumentException(
             "Refresh band settings before changing this sensor; its current availability is not"
@@ -1024,6 +1037,9 @@ final class BandFeatures {
     if (o.hasKey("bloodComponents"))
       next.setIsOpenBloodComponentDetect(
           toggleStatus(customSetting.getBloodComponentDetect(), o.getBoolean("bloodComponents")));
+    if (o.hasKey("fallDetection"))
+      next.setFallDetection(
+          toggleStatus(customSetting.getFallDetection(), o.getBoolean("fallDetection")));
     sdk.changeCustomSetting(
         r::write,
         data ->
@@ -1060,6 +1076,10 @@ final class BandFeatures {
                         toggleStatus(
                             customSetting.getBloodComponentDetect(),
                             o.getBoolean("bloodComponents")));
+                  if (o.hasKey("fallDetection"))
+                    customSetting.setFallDetection(
+                        toggleStatus(
+                            customSetting.getFallDetection(), o.getBoolean("fallDetection")));
                   r.resolve(customMap(customSetting));
                 }),
         next);
@@ -1288,6 +1308,60 @@ final class BandFeatures {
     if (c == null)
       throw new IllegalArgumentException("Read contacts and select an existing contact first.");
     sdk.setContactSOSState(o.getBoolean("enabled"), c, l, r::write);
+  }
+
+  private void addContact(ReadableMap o, BandModule.FeatureRequest r) {
+    require(support.isSupportContactFunction());
+    String name = o != null && o.hasKey("name") ? String.valueOf(o.getString("name")).trim() : "";
+    String phone =
+        o != null && o.hasKey("phoneNumber")
+            ? String.valueOf(o.getString("phoneNumber")).trim()
+            : "";
+    if (name.isEmpty() || phone.isEmpty())
+      throw new IllegalArgumentException("Enter both contact name and phone number.");
+    int nextId = 1;
+    for (Integer id : contacts.keySet()) {
+      if (id != null && id >= nextId) nextId = id + 1;
+    }
+    boolean sos =
+        support.isSupportSOSContactFunction() && (!o.hasKey("sos") || o.getBoolean("sos"));
+    Contact c = new Contact(nextId, name, phone, sos, support.isSupportSOSContactFunction());
+    IContactOptListener l =
+        listener(
+            IContactOptListener.class,
+            (nameCb, args) ->
+                r.post(
+                    () -> {
+                      if (nameCb.equals("onContactOptSuccess")) {
+                        contacts.put(c.getContactID(), c);
+                        r.resolve(records("contact", new ArrayList<>(contacts.values())));
+                      } else if (nameCb.contains("Failed")) {
+                        r.reject("The band could not add this emergency contact.");
+                      }
+                    }));
+    sdk.addContact(c, l, r::write);
+  }
+
+  private void deleteContact(ReadableMap o, BandModule.FeatureRequest r) {
+    require(support.isSupportContactFunction());
+    int id = o != null && o.hasKey("id") ? o.getInt("id") : -1;
+    Contact c = contacts.get(id);
+    if (c == null)
+      throw new IllegalArgumentException("Read contacts and select an existing contact first.");
+    IContactOptListener l =
+        listener(
+            IContactOptListener.class,
+            (nameCb, args) ->
+                r.post(
+                    () -> {
+                      if (nameCb.equals("onContactOptSuccess")) {
+                        contacts.remove(id);
+                        r.resolve(records("contact", new ArrayList<>(contacts.values())));
+                      } else if (nameCb.contains("Failed")) {
+                        r.reject("The band could not delete this contact.");
+                      }
+                    }));
+    sdk.deleteContact(c, l, r::write);
   }
 
   private static void require(boolean supported) {

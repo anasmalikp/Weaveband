@@ -233,6 +233,8 @@ final class BandPreferences {
         override = "setWomen";
         break;
       case "readContacts":
+      case "addContact":
+      case "deleteContact":
         section = "contacts";
         override = "setSOSContact";
         break;

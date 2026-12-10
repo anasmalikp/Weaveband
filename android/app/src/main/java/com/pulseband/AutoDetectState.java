@@ -29,6 +29,9 @@ final class AutoDetectState {
       case "bloodComponents":
         status = data.getBloodComponentDetect();
         break;
+      case "fallDetection":
+        status = data.getFallDetection();
+        break;
       default:
         return false;
     }
@@ -57,6 +60,8 @@ final class AutoDetectState {
       next.setBloodGlucoseDetection(previous.getBloodGlucoseDetection());
     if (missing(next.getBloodComponentDetect()))
       next.setBloodComponentDetect(previous.getBloodComponentDetect());
+    if (missing(next.getFallDetection()))
+      next.setFallDetection(previous.getFallDetection());
     return next;
   }
 }
