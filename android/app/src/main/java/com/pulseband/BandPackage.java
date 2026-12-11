@@ -12,6 +12,6 @@ public final class BandPackage implements ReactPackage {
   }
 
   public List<ViewManager> createViewManagers(ReactApplicationContext context) {
-    return Arrays.asList(new EcgWaveformManager(), new ProgressRingManager());
+    return Arrays.asList(new EcgWaveformManager(), new ProgressRingManager(), new WorkoutRouteManager());
   }
 }

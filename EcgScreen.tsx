@@ -90,7 +90,7 @@ export default function EcgScreen({
       ? 'Recording stopped'
       : recording
       ? state.data.contact
-        ? 'Make electrode contact'
+        ? 'Touch the second button'
         : 'Keep a steady contact'
       : 'A moment for your heart';
   return (
@@ -150,10 +150,9 @@ export default function EcgScreen({
             <Text style={[s.caption, { color: colors.caption }]}>HRV</Text>
             <Text style={[s.hrvValue, { color: colors.text }]}>
               {state.data.hrv ?? '—'}
-              <Text style={[s.unit, { color: colors.caption }]}> ms</Text>
             </Text>
             <Text style={[s.tiny, { color: colors.caption }]}>
-              From your band
+              Band value · unit unverified
             </Text>
           </View>
         </View>
@@ -187,7 +186,7 @@ export default function EcgScreen({
               </Text>
               <Text style={[s.emptyCaption, { color: colors.caption }]}>
                 {recording
-                  ? 'Keep your finger on the ECG electrode.'
+                  ? 'Keep a finger from your other hand lightly touching the band’s second button.'
                   : 'Start a recording to see your band’s ECG.'}
               </Text>
             </View>
@@ -234,8 +233,8 @@ export default function EcgScreen({
             : state.phase === 'stopping'
             ? 'Waiting for your band to confirm.'
             : active
-            ? 'Rest your arm and keep contact until your band finishes.'
-            : 'Sit comfortably. Rest your arm. Touch the ECG electrode.'}
+            ? 'Rest your arm. Keep your finger on the second button until your band finishes. Touch it; do not press it.'
+            : 'Wear the band snugly, rest your arm, and lightly touch the second button with a finger from your other hand. Do not press the button.'}
         </Text>
       </View>
       {!!availability && (

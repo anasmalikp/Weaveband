@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Palette } from './theme';
+import { FluidValue, useFluidNumber } from './FluidMotion';
 import {
   formatDuration,
   formatSleepDate,
@@ -57,9 +58,10 @@ export function SleepPreview({
         </Pressable>
       </View>
       <Text style={[s.eyebrow, { color: colors.caption }]}>TIME ASLEEP</Text>
-      <Text style={[s.previewValue, { color: colors.text }]}>
-        {latest ? formatDuration(latest.totalMinutes) : '—'}
-      </Text>
+      <FluidValue
+        style={[s.previewValue, { color: colors.text }]}
+        value={latest ? formatDuration(latest.totalMinutes) : '—'}
+      />
       <Text style={[s.body, { color: colors.caption }]}>
         {latest
           ? `${formatSleepDate(latest)} · ${latest.start ?? '—'} – ${
@@ -230,7 +232,13 @@ export default function SleepPresentation({
             scored.reduce((sum, v) => sum + v, 0) / scored.length,
           );
           const label =
-            avg >= 85 ? 'Optimal' : avg >= 70 ? 'Good' : avg >= 50 ? 'Fair' : 'Low';
+            avg >= 85
+              ? 'Optimal'
+              : avg >= 70
+              ? 'Good'
+              : avg >= 50
+              ? 'Fair'
+              : 'Low';
           return { score: avg, label };
         })();
   const totals = stages.map(stage => {
@@ -322,9 +330,7 @@ export default function SleepPresentation({
           <Text style={[s.duration, { color: colors.accent }]}>
             {activeScore ? `${activeScore.score}` : '—'}
             {activeScore && (
-              <Text style={[s.unit, { color: colors.caption }]}>
-                /100
-              </Text>
+              <Text style={[s.unit, { color: colors.caption }]}>/100</Text>
             )}
           </Text>
         </View>
@@ -522,6 +528,7 @@ export default function SleepPresentation({
 function Duration({ value, colors }: { value?: number; colors: Palette }) {
   const rounded =
     value === undefined ? undefined : Math.max(0, Math.round(value));
+  const animated = useFluidNumber(rounded);
   return (
     <Text
       style={[s.duration, { color: colors.text }]}
@@ -531,13 +538,13 @@ function Duration({ value, colors }: { value?: number; colors: Palette }) {
         rounded === undefined ? 'Not reported' : formatDuration(rounded)
       }
     >
-      {rounded === undefined ? (
+      {animated === undefined ? (
         '—'
       ) : (
         <>
-          {Math.floor(rounded / 60)}
+          {Math.floor(animated / 60)}
           <Text style={[s.unit, { color: colors.caption }]}>hr </Text>
-          {rounded % 60}
+          {animated % 60}
           <Text style={[s.unit, { color: colors.caption }]}>min</Text>
         </>
       )}

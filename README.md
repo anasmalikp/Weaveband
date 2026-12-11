@@ -2,6 +2,12 @@
 
 A React Native Android companion for the connected fitness band. Dark mode uses black and neon green; light mode uses white and neon green.
 
+## Backend API URL
+
+The production API base URL is `https://weaveband-backend.onrender.com`. Change `DEFAULT_BACKEND_URL` in [cloudSync.ts](cloudSync.ts) to update it, then rebuild and install the app. `AccountModal.tsx` imports this value for sign-in and registration; all authenticated requests use the saved account's URL.
+
+When moving production hosting, add the retired address to `PREVIOUS_BACKEND_URLS` in the same file. `loadAccountState` then migrates existing accounts to the new default and saves it. The original address remains an internal outbox namespace so pending uploads survive hosting changes; it is not used for requests. Custom development URLs remain separate.
+
 ## Current refresh behavior
 
 - App-open restores encrypted local health readings before reconnecting. Returning to the foreground, authenticated reconnect, and dashboard pull all use one shared sync flow.
@@ -13,6 +19,12 @@ A React Native Android companion for the connected fitness band. Dark mode uses 
 Home puts daily goal rings first, followed by grouped Activity and Health & rest summaries and band controls. The steps goal and Activity panel open Activity details; the sleep goal and latest-sleep tile open Sleep; the pulse tile opens focused Heart rate details. Interactive summaries have explicit View details cues and press feedback. Goal rings use targets explicitly saved in Settings. Back returns to the previous page and retains its scroll position. Disconnected Home keeps saved readings visible alongside a connection action.
 
 ## Band controls and calibration
+
+Running workouts accept pushed telemetry immediately. While the live workout detail is visible in the foreground, a serialized fallback checks for stale telemetry every five seconds and reads workout state when the latest measurement is at least seven seconds old. The first check starts after one second. Reads never overlap, pause while another app command is active, and stop on pause, finish, navigation, backgrounding, or disconnect. Both SDK sport-report listeners are registered independently of capability-packet arrival order. Delayed reads cannot undo newer controls or device reports. Workout speed is displayed in km/h: reported meters/hour are divided by 1000, or reported seconds/km are converted when speed is unavailable. Saved sessions use average speed from verified distance/duration, with formatted pace as a fallback.
+
+Band disconnect callbacks are scoped to the connection generation and address, with an event-driven Android link-loss fallback. Searching explicitly pauses reconnects and cancels the previous attempt. Selecting another band supersedes the previous connection; a failed new selection cannot fall back to reconnecting the old band. Ordinary disconnect releases the BLE link without deleting or requiring deletion of the Android pairing. Scan labels prefer a confirmed nickname for that address, then the current advertisement's local name, then Android's cached Bluetooth name, with Band as the final fallback.
+
+Workout GPS support comes from the SDK's GPS-specific historical workout header, not a band-name lookup or AGPS flag. A completed history containing only legacy headers leaves route controls disabled; no history leaves support unknown. GPS headers confirm support even if that session has no fix. Detailed history coordinates are joined to the correct session by date, start time, and CRC, sorted by sport minute, validated, and deduplicated. Non-GPS records receive no route array. Imports are bounded to 10,000 valid points per workout and 30,000 per transfer; partial imports are marked. Invalid coordinates and packet boundaries remain gaps, and no unsupported point timestamps are inferred. Saved-session details provide a local native route-shape preview with start/end coordinates; this is not a street-map service. No extra GPS polling or automatic route upload is introduced. Synced histories remain visible in memory after disconnecting the same known band, and are cleared when switching bands. Firmware must actually save coordinate data for disconnected sections to appear. Native assembly checks run with `powershell -ExecutionPolicy Bypass -File scripts/test-workout-routes.ps1`.
 
 Home shows the confirmed band name in its header and a dedicated battery card with a native progress ring, charging/low-battery state, saved-reading context and the existing evidence-based discharge estimate. Rename now persists the SDK-confirmed name, updates Home immediately, and displays a success modal. Quiet history sync yields between transfers for interactive band actions.
 
@@ -82,6 +94,18 @@ The release bundles JavaScript and needs no Metro server. Local builds use the s
 
 ### Wireless installation and versions
 
+Background band connectivity is owned by the native `BandConnectionManager`, independently of the React Native screen. A `connectedDevice` foreground service retains the link for enabled call/message alerts, an active workout, or a transfer that is already running when the app backgrounds. The silent connection notification includes a Pause connection action; pausing, explicit disconnect, and sign-out stop automatic connection attempts. Manual measurements still stop when the app backgrounds.
+
+Battery safeguards: no wake locks, exact alarms, periodic scans, idle health polling, or new background cloud-upload loop. Reconnection uses at most three delayed attempts (5 seconds, 30 seconds, 2 minutes), then waits for app resume, Bluetooth being enabled, or an associated companion-device presence event. Brief reconnect success does not reset the budget until a connection has stayed up for five minutes. Sync holds expire after three minutes, with the current SDK command still protected by its own timeout. Restored workout holds are rechecked once on reconnect and expire after 24 hours if no terminal state arrives.
+
+Home and Activity update the visible current step count automatically while the app is active and connected. These checks call only `readSportStep` through the shared command queue: roughly every 15 seconds while steps change, slowing to 60 seconds after two unchanged readings. They pause during measurements, workouts, manual refresh, and full sync, and stop when the app backgrounds, disconnects, or leaves a page displaying steps. Failures back off to a five-minute interval. Live display updates do not trigger history transfers, encrypted-cache writes, or cloud uploads; normal refresh/sync still saves the latest band data. No sensors, scans, or background polling are started by this feature.
+
+On Android 12+, the Your band page offers **Improve background reconnection**, which opens Android's consent dialog for the saved band only. This association enables system presence events; the app does not repeatedly scan for the band. Older phones use the bounded retry/foreground-resume fallback. Force-stop and revoked Bluetooth permissions still require user intervention. These safeguards reduce unnecessary work; actual battery consumption requires comparing idle runs on the same phone with and without background alerts.
+
+Run `powershell -ExecutionPolicy Bypass -File scripts/test-connection-policy.ps1` to check idle retention and the finite retry budget on the local JDK.
+
+The home-screen widget has a translucent teal-to-indigo gradient with a subtle mint glow and displays the exact configured band name. Its refresh button starts one native, user-requested step read without opening the app or running a history/cloud sync. If needed, it makes one connection attempt to the remembered band without enabling automatic reconnection. Concurrent taps are merged, with a 10-second cooldown and a 55-second request deadline. Bluetooth/sign-in/busy errors are shown on the widget while existing readings remain visible. The dedicated encrypted widget snapshot is separate from history checkpoints, so refreshing steps cannot overwrite a concurrent history sync. No widget polling, repeating alarms, or wake locks are added.
+
 Connect an authorized phone by USB while both devices are on the same Wi-Fi, then run `npm.cmd run wireless:setup`. Accept the phone's debugging authorization prompt if shown and rerun the command. The setup enables ADB on port 5555 and saves the phone address and hardware identity locally under ignored `.tooling/`.
 
 Use `npm.cmd run android:wireless` to build a standalone release, install it over Wi-Fi, and launch it. Use `npm.cmd run install:wireless` to install the last release without rebuilding. USB can be disconnected after setup. If the phone reboots or its IP changes, reconnect USB and run setup again. Installation checks the saved hardware identity before targeting the address.
@@ -98,12 +122,9 @@ React Native 0.88.1, React 19.3, TypeScript, and an Android Java bridge. BLE ope
 
 The native bridge uses the supplied Veepoo protocol SDK and Bluetooth library. Vendor binaries remain unchanged in `android/app/libs`; licensing and source attribution are retained in `docs/VENDOR_README.md`. SDK class names and license notices are implementation dependencies, not visible branding.
 
-
-
 ## App icon
 
 The launcher uses the app's navy, soft blue ring, and pulse mark. Adaptive layers, Android themed-icon artwork, and legacy density PNGs are generated together by `powershell -ExecutionPolicy Bypass -File scripts/generate-app-icon.ps1`. Editable SVG and a 512 px preview are in `assets/brand/`.
-
 
 ## Performance and APK size
 
@@ -115,7 +136,9 @@ Release builds produce a universal ARM phone APK and smaller standalone APKs for
 
 Wireless installation selects the matching architecture-specific APK when it is at least as recent as the universal artifact, and otherwise falls back to universal. `PulseBand-latest.apk` remains the broadly compatible phone build.
 
-Goal rings use one static native Canvas view each instead of up to 180 tiny React views. Decorative tile breathing runs once after entering rather than indefinitely; read-only tiles do not run this animation. Touch feedback and entry animations remain native-driven, and decorative motion does not hold interaction handles. These changes remove unnecessary rendering work; RAM, startup, and battery improvements still require device profiling.
+Goal rings use one native Canvas view each instead of up to 180 tiny React views. Rings and numeric summaries ease to changed values over 900 ms, including downward corrections; status labels enter once. Numeric updates are capped at roughly 30 frames per second. Transitions stop in the background and respect reduced motion. Decorative tile breathing runs once after entering rather than indefinitely; read-only tiles do not run this animation. Touch feedback and entry animations remain native-driven, and decorative motion does not hold interaction handles. Battery impact still requires device profiling.
+
+Readiness, sleep, and stress scores are calculated by the backend. The latest valid response is cached in encrypted device preferences, scoped to the signed-in account, backend, and band. App startup restores it while requesting fresh scores; its recorded date and saved-state label distinguish older results. Network errors retain saved scores. Late cache reads cannot overwrite a fresh response, and switching account or band prevents old results from appearing in the new scope.
 
 ## Insight interpretation
 

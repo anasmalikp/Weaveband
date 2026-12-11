@@ -111,6 +111,29 @@ export function mergeHistory(
     rows.set(key, {
       ...prior,
       ...record,
+      ...(typeof prior?.recordedAtUtc === 'string'
+        ? {
+            recordedAtUtc: prior.recordedAtUtc,
+            utcOffsetMinutes: prior.utcOffsetMinutes,
+            timestampConfidence: prior.timestampConfidence,
+            sourceLocal: prior.sourceLocal,
+            ...(sleep && typeof prior.startAtUtc === 'string'
+              ? {
+                  startAtUtc: prior.startAtUtc,
+                  endAtUtc:
+                    typeof record.endAtUtc === 'string' &&
+                    typeof record.utcOffsetMinutes === 'number' &&
+                    typeof prior.utcOffsetMinutes === 'number'
+                      ? new Date(
+                          Date.parse(record.endAtUtc) +
+                            (record.utcOffsetMinutes - prior.utcOffsetMinutes) *
+                              60000,
+                        ).toISOString()
+                      : prior.endAtUtc,
+                }
+              : {}),
+          }
+        : {}),
       ...(sleep ? { id: 'sleep:' + key } : {}),
       ...(record.values && typeof record.values === 'object'
         ? {

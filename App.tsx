@@ -26,6 +26,7 @@ import {
   TextInput,
   View,
   useColorScheme,
+  useWindowDimensions,
 } from 'react-native';
 import { darkColors, lightColors, type Palette } from './theme';
 import {
@@ -37,7 +38,21 @@ import {
 } from './UiGraphics';
 import { type BatteryObservation } from './battery';
 import BandBatteryTile from './BandBatteryTile';
+import WellnessCard, {
+  isWellnessPage,
+  type WellnessPage,
+} from './WellnessCard';
+import WellnessDetails from './WellnessDetails';
+import { WellnessScoreSession, type WellnessScoreStore } from './wellnessCache';
+import { FluidMotionProvider, FluidNumber, FluidValue } from './FluidMotion';
+import { normalizeHealth, type WellnessResponse } from './wellnessProtocol';
+import {
+  WellnessSync,
+  type WellnessStore,
+  type UploadStatus,
+} from './wellnessSync';
 import BandConnection from './BandConnection';
+import { bandDisplayName } from './bandName';
 import {
   HealthSync,
   cachedHistory,
@@ -51,6 +66,7 @@ import HeartRateContext from './HeartRateContext';
 import { validPulse, type HeartContext } from './heartRate';
 import HealthRestOverview from './HealthRestOverview';
 import ActivityDetails from './ActivityDetails';
+import { LiveActivityPoller } from './liveActivity';
 import SleepPresentation, { SleepPreview } from './SleepPresentation';
 import type { AutomaticHeartState } from './heartHistory';
 import { type SleepReport, formatDuration, sortSleepRecords } from './sleep';
@@ -76,6 +92,10 @@ import {
   syncBandData,
   unpairBand,
   updateAccountProfile,
+  syncBiometricBatch,
+  fetchWellness,
+  confirmCuffCalibration,
+  wellnessStorageOwner,
   type AccountState,
   type SyncedBandPayload,
   type SyncedBandSummary,
@@ -129,6 +149,11 @@ type BandEvent =
       status: string;
     };
 interface BandAPI extends SyncBand {
+  nativeReconnectManaged?: boolean;
+  companionPresenceSupported?: boolean;
+  requestCompanionAssociation?(): Promise<boolean>;
+  beginBackgroundTransfer?(): Promise<number | null>;
+  endBackgroundTransfer?(token: number): Promise<void>;
   getRememberedBand?(): Promise<RememberedBand | null>;
   reconnectRememberedBand?(): Promise<void>;
   closeConnection?(): Promise<void>;
@@ -148,8 +173,6 @@ interface BandAPI extends SyncBand {
   setCallAlertsEnabled?(enabled: boolean): Promise<boolean>;
 }
 const band: BandAPI = NativeModules.Band;
-const deviceLabel = (name: string | null) =>
-  !name || /veepoo|vigor/i.test(name) ? 'Fitness band' : name;
 const statuses: Record<string, string> = {
   STATE_INIT: 'Preparing sensor…',
   STATE_HEART_BUSY: 'Band is busy. Stop and try again.',
@@ -182,8 +205,25 @@ async function permissions() {
 }
 function Dashboard() {
   const { s, colors, isDark } = useContext(ThemeContext);
-  type Page = FeaturePage | 'Home' | 'Band';
+  type Page = FeaturePage | 'Home' | 'Band' | WellnessPage;
   const [page, setCurrentPage] = useState<Page>('Home');
+  const window = useWindowDimensions();
+  const [viewportWidth, setViewportWidth] = useState(window.width);
+  const pagePadding = viewportWidth < 380 ? 12 : viewportWidth >= 768 ? 28 : 20;
+  const pageWidth = Math.min(
+    viewportWidth,
+    page === 'Home' || page === 'Health' ? 1120 : 800,
+  );
+  const contentWidth = Math.max(0, pageWidth - pagePadding * 2);
+  const navigationColumns = Math.max(
+    1,
+    Math.min(
+      3,
+      Math.floor(
+        (contentWidth + 10) / (320 * Math.max(1, window.fontScale) + 10),
+      ),
+    ),
+  );
   const pageRef = useRef<Page>('Home');
   const pageHistory = useRef<Page[]>([]);
   const scrollPositions = useRef<Record<string, number>>({});
@@ -274,8 +314,7 @@ function Dashboard() {
     band
       .getCallAlertsEnabled?.()
       .then(value => {
-        if (mounted.current && typeof value === 'boolean')
-          setCallAlerts(value);
+        if (mounted.current && typeof value === 'boolean') setCallAlerts(value);
       })
       .catch(() => {});
   }, []);
@@ -296,11 +335,7 @@ function Dashboard() {
           return next;
         });
         const p = res.user.profile;
-        if (
-          p &&
-          typeof p.steps === 'number' &&
-          typeof p.sleep === 'number'
-        ) {
+        if (p && typeof p.steps === 'number' && typeof p.sleep === 'number') {
           setGoals(prev => prev ?? { steps: p.steps!, sleep: p.sleep! });
         }
       })
@@ -321,7 +356,17 @@ function Dashboard() {
   const [useCustomPassword, setUseCustomPassword] = useState(false);
   const [liveBattery, setBattery] = useState<Battery>();
   const [liveActivity, setActivity] = useState<Activity>();
-  const [activityAt, setActivityAt] = useState<number>();
+  const [syncedActivityAt, setActivityAt] = useState<number>();
+  const [polledActivity, setPolledActivity] = useState<{
+    value: Activity;
+    at: number;
+    address: string;
+  }>();
+  const lastActivityRead = useRef(0);
+  const displayedSteps = useRef<number | undefined>(undefined);
+  const readLiveActivity = useRef<() => Promise<Activity | undefined>>(
+    async () => undefined,
+  );
   const [liveBpm, setBpm] = useState<number>();
   const [manualHeartAt, setManualHeartAt] = useState<number>();
   const [automaticHeart, setAutomaticHeart] = useState<AutomaticHeartState>({
@@ -341,6 +386,8 @@ function Dashboard() {
     phase: 'idle',
     message: 'Saved readings appear here while your band is offline.',
   });
+  const currentSyncPhase = useRef(syncStatus.phase);
+  currentSyncPhase.current = syncStatus.phase;
   const syncController = useRef<HealthSync | undefined>(undefined);
   const syncAddress = useRef<string | undefined>(undefined);
   const historyRestore = useRef<Promise<void> | undefined>(undefined);
@@ -374,12 +421,177 @@ function Dashboard() {
   }, []);
   const session = useRef(0);
   const connected = state === 'connected';
-  const bandLabel =
-    savedConfiguration.bandName ||
-    remembered?.name ||
-    (remembered?.settings?.name
-      ? String(remembered.settings.name)
-      : 'Fitness Band');
+  const bandLabel = bandDisplayName(savedConfiguration.bandName);
+  const deviceLabel = (device: Device) =>
+    device.address === remembered?.address &&
+    savedConfiguration.bandName?.trim()
+      ? bandLabel
+      : bandDisplayName(device.name);
+  const wellnessSync = useRef<WellnessSync | undefined>(undefined);
+  const [wellnessState, setWellnessState] = useState<{
+    scope: string;
+    result: WellnessResponse;
+    cached: boolean;
+  }>();
+  const [wellnessError, setWellnessError] = useState('');
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus>({
+    state: 'idle',
+    pending: 0,
+    message: 'Waiting for device capabilities and saved records.',
+  });
+  const scoreSession = useRef<WellnessScoreSession | undefined>(undefined);
+  const scoreOwner = account?.token
+    ? wellnessStorageOwner(account.backendUrl, account.user.id)
+    : undefined;
+  const scoreScope =
+    scoreOwner && remembered?.address
+      ? JSON.stringify([scoreOwner, remembered.address])
+      : undefined;
+  const wellness =
+    wellnessState && wellnessState.scope === scoreScope
+      ? wellnessState.result
+      : undefined;
+  const wellnessCached =
+    wellnessState?.scope === scoreScope && wellnessState?.cached === true;
+  const scoreTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const refreshWellness = useCallback(
+    () => scoreSession.current?.refresh() ?? Promise.resolve(),
+    [],
+  );
+  useEffect(() => {
+    setWellnessError('');
+    const current = accountRef.current;
+    const deviceId = remembered?.address;
+    if (!current?.token || !deviceId || !scoreOwner || !scoreScope) return;
+    const identityMatches = () => {
+      const latest = accountRef.current;
+      return (
+        mounted.current &&
+        !!latest?.token &&
+        wellnessStorageOwner(latest.backendUrl, latest.user.id) ===
+          scoreOwner &&
+        rememberedRef.current?.address === deviceId
+      );
+    };
+    const native = NativeModules.Band as Partial<WellnessScoreStore>;
+    const scoreClient = new WellnessScoreSession({
+      owner: scoreOwner,
+      device: deviceId,
+      store:
+        native.getWellnessScores && native.saveWellnessScores
+          ? (native as WellnessScoreStore)
+          : undefined,
+      fetch: () => {
+        const latest = accountRef.current;
+        if (!latest || !identityMatches())
+          return Promise.reject(new Error('Score session changed.'));
+        const timeZone =
+          Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        return fetchWellness(
+          latest.backendUrl,
+          latest.token,
+          deviceId,
+          timeZone,
+        );
+      },
+      publish: (result, cached) => {
+        if (!identityMatches()) return;
+        setWellnessState({ scope: scoreScope, result, cached });
+        setWellnessError('');
+      },
+      error: message => {
+        if (identityMatches()) setWellnessError(message);
+      },
+    });
+    scoreSession.current = scoreClient;
+    scoreClient.restore().catch(() => {});
+    scoreClient.refresh().catch(() => {});
+    return () => {
+      scoreClient.dispose();
+      if (scoreSession.current === scoreClient)
+        scoreSession.current = undefined;
+    };
+  }, [scoreOwner, scoreScope, remembered?.address]);
+  useEffect(() => {
+    setWellnessError('');
+    const sessionAccount = accountRef.current;
+    if (!sessionAccount?.token) return;
+    const store = NativeModules.Band as Partial<WellnessStore>;
+    if (
+      !store.enqueueWellness ||
+      !store.peekWellness ||
+      !store.acknowledgeWellness ||
+      !store.pendingWellness
+    ) {
+      setUploadStatus({
+        state: 'error',
+        pending: 0,
+        message:
+          'Install the current Android build to enable durable wellness sync.',
+      });
+      return;
+    }
+    const sync = new WellnessSync({
+      owner: wellnessStorageOwner(
+        sessionAccount.backendUrl,
+        sessionAccount.user.id,
+      ),
+      store: store as WellnessStore,
+      send: (deviceId, batch) =>
+        syncBiometricBatch(
+          sessionAccount.backendUrl,
+          sessionAccount.token,
+          deviceId,
+          batch,
+        ),
+      status: value => {
+        if (mounted.current) setUploadStatus(value);
+      },
+      synced: deviceId => {
+        if (deviceId !== rememberedRef.current?.address) return;
+        clearTimeout(scoreTimer.current);
+        scoreTimer.current = setTimeout(() => {
+          refreshWellness().catch(() => {});
+        }, 500);
+      },
+    });
+    wellnessSync.current = sync;
+    sync.resume().catch(() => {});
+    refreshWellness().catch(() => {});
+    const app = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        sync.resume().catch(() => {});
+        refreshWellness().catch(() => {});
+      }
+    });
+    return () => {
+      sync.dispose();
+      wellnessSync.current = undefined;
+      app.remove();
+      clearTimeout(scoreTimer.current);
+    };
+  }, [account?.backendUrl, account?.token, account?.user.id, refreshWellness]);
+  useEffect(() => {
+    if (
+      !connected ||
+      !healthCache ||
+      !account?.token ||
+      healthCache.address !== remembered?.address ||
+      blockedSyncAddressesRef.current.has(healthCache.address)
+    )
+      return;
+    wellnessSync.current
+      ?.enqueue(normalizeHealth(healthCache, advancedReadings))
+      .catch(() => {});
+  }, [
+    connected,
+    healthCache,
+    advancedReadings,
+    account?.token,
+    remembered?.address,
+  ]);
   const handleBandConflict = useCallback(
     (bandAddress: string, message: string) => {
       if (bandAddress) blockedSyncAddressesRef.current.add(bandAddress);
@@ -419,6 +631,15 @@ function Dashboard() {
           bandAddress,
           purge,
         );
+        if (purge && NativeModules.Band.discardWellness) {
+          await NativeModules.Band.discardWellness(
+            wellnessStorageOwner(
+              currentAccount.backendUrl,
+              currentAccount.user.id,
+            ),
+            bandAddress,
+          );
+        }
         blockedSyncAddressesRef.current.delete(bandAddress);
         if (
           connectedRef.current &&
@@ -463,9 +684,9 @@ function Dashboard() {
     [activeDataBand],
   );
   const confirmUnpairBand = useCallback(
-    (bandAddress: string, bandDisplayName: string) => {
+    (bandAddress: string, nameForPrompt: string) => {
       Alert.alert(
-        `Unpair ${bandDisplayName}?`,
+        `Unpair ${nameForPrompt}?`,
         'You can keep synced history in your account or delete it permanently.',
         [
           { text: 'Cancel', style: 'cancel' },
@@ -527,7 +748,13 @@ function Dashboard() {
     handleBandConflict,
   ]);
   const battery = liveBattery;
-  const activity = liveActivity;
+  const usePolledActivity =
+    polledActivity?.address === remembered?.address &&
+    polledActivity !== undefined &&
+    polledActivity.at > (syncedActivityAt ?? 0);
+  const activity = usePolledActivity ? polledActivity.value : liveActivity;
+  const activityAt = usePolledActivity ? polledActivity.at : syncedActivityAt;
+  displayedSteps.current = activity?.steps;
   const recordedHeart = automaticHeart.points.at(-1);
   const useRecordedHeart =
     !measuring &&
@@ -542,6 +769,16 @@ function Dashboard() {
       (a, b) => a.dayOffset - b.dayOffset || b.totalMinutes - a.totalMinutes,
     )[0];
   const profileAge = savedConfiguration.profile?.age;
+  const isMaleProfile =
+    (account?.user.profile?.male ?? savedConfiguration.profile?.male) === true;
+  useEffect(() => {
+    if (!isMaleProfile) return;
+    pageHistory.current = pageHistory.current.filter(item => item !== 'Cycle');
+    if (page === 'Cycle') {
+      pageRef.current = 'Settings';
+      setCurrentPage('Settings');
+    }
+  }, [isMaleProfile, page]);
   const age = typeof profileAge === 'number' ? profileAge : undefined;
   const insights = healthInsights({
     activity,
@@ -592,7 +829,7 @@ function Dashboard() {
           pulling.current = false;
           setRefreshing(false);
           clearTimeout(retryTimer.current);
-          if (autoWanted.current) {
+          if (autoWanted.current && !band.nativeReconnectManaged) {
             const delay = [2000, 6000, 15000, 60000, 300000][
               Math.min(4, retryAttempts.current++)
             ];
@@ -645,14 +882,24 @@ function Dashboard() {
     });
     const app = AppState.addEventListener('change', next => {
       if (next !== 'active') setMeasuring(false);
-      else if (autoWanted.current && !connectedRef.current)
+      else if (
+        autoWanted.current &&
+        !connectedRef.current &&
+        !band.nativeReconnectManaged
+      )
         reconnectRef.current().catch(() => {});
       else if (connectedRef.current) initialReadRef.current().catch(() => {});
     });
     restoreRef
       .current()
       .then(saved => {
-        if (saved && saved.autoReconnect && !saved.connected && mounted.current)
+        if (
+          saved &&
+          saved.autoReconnect &&
+          !saved.connected &&
+          mounted.current &&
+          !band.nativeReconnectManaged
+        )
           reconnectRef.current().catch(() => {});
         else if (saved?.connected && mounted.current) {
           connectedRef.current = true;
@@ -708,6 +955,69 @@ function Dashboard() {
   }
   const run = (action: () => Promise<void>) => enqueue(action);
   const runQuiet = (action: () => Promise<void>) => enqueue(action, true);
+  readLiveActivity.current = async () => {
+    const available = () =>
+      mounted.current &&
+      connectedRef.current &&
+      AppState.currentState === 'active' &&
+      foregroundRequests.current === 0 &&
+      !measurementActive.current &&
+      !advancedActive.current &&
+      !latestWorkout.current &&
+      !pulling.current &&
+      currentSyncPhase.current !== 'syncing' &&
+      Date.now() - lastActivityRead.current >= 15_000;
+    if (!available()) return undefined;
+    const token = session.current;
+    const address = rememberedRef.current?.address;
+    if (!address) return undefined;
+    let value: Activity | undefined;
+    let failure: unknown;
+    await runQuiet(async () => {
+      if (
+        !available() ||
+        token !== session.current ||
+        address !== rememberedRef.current?.address
+      )
+        return;
+      try {
+        const result = await band.readActivity();
+        if (
+          mounted.current &&
+          connectedRef.current &&
+          token === session.current &&
+          address === rememberedRef.current?.address &&
+          AppState.currentState === 'active'
+        ) {
+          value = result;
+          lastActivityRead.current = Date.now();
+        }
+      } catch (readError) {
+        failure = readError;
+      }
+    });
+    if (failure) throw failure;
+    return value;
+  };
+  const liveStepsEnabled =
+    connected && !!account?.token && ['Home', 'Activity'].includes(page);
+  useEffect(() => {
+    const address = remembered?.address;
+    if (!liveStepsEnabled || !address) return;
+    const poller = new LiveActivityPoller({
+      read: () => readLiveActivity.current(),
+      currentSteps: () => displayedSteps.current,
+      publish: value => setPolledActivity({ value, at: Date.now(), address }),
+    });
+    const visibility = (next?: string | null) =>
+      next === 'active' ? poller.start() : poller.stop();
+    visibility(AppState.currentState);
+    const subscription = AppState.addEventListener('change', visibility);
+    return () => {
+      subscription.remove();
+      poller.stop();
+    };
+  }, [liveStepsEnabled, remembered?.address]);
   async function pullRefresh() {
     if (
       !connectedRef.current ||
@@ -724,6 +1034,8 @@ function Dashboard() {
       if (token !== session.current) return;
       await featureRefresh.current?.('page');
       if (token !== session.current) return;
+      await wellnessSync.current?.resume();
+      await refreshWellness();
     } finally {
       if (token === session.current) {
         pulling.current = false;
@@ -732,16 +1044,28 @@ function Dashboard() {
     }
   }
   initialReadRef.current = async () => {
+    if (
+      AppState.currentState === 'background' ||
+      AppState.currentState === 'inactive'
+    )
+      return;
+    let transfer: number | null = null;
     try {
       if (!syncController.current) await restoreRef.current();
       await historyRestore.current;
-      if (mounted.current) await syncController.current?.sync();
+      if (mounted.current) {
+        transfer = (await band.beginBackgroundTransfer?.()) ?? null;
+        await syncController.current?.sync();
+      }
     } catch (failure) {
       if (mounted.current)
         setSyncStatus({
           phase: 'error',
           message: failure instanceof Error ? failure.message : String(failure),
         });
+    } finally {
+      if (transfer !== null)
+        await band.endBackgroundTransfer?.(transfer).catch(() => {});
     }
   };
   restoreRef.current = async () => {
@@ -780,6 +1104,8 @@ function Dashboard() {
       setHealthCache(undefined);
       setActivity(undefined);
       setActivityAt(undefined);
+      setPolledActivity(undefined);
+      lastActivityRead.current = 0;
       setBattery(undefined);
       setSleep(undefined);
       setBpm(undefined);
@@ -812,6 +1138,7 @@ function Dashboard() {
           setHealthCache(cache);
           setActivity(cache.activity);
           setActivityAt(cache.activityAt);
+          if (cache.activityAt) lastActivityRead.current = cache.activityAt;
           setBattery(cache.battery);
           setSleep(cachedSleep(cache));
           if (cache.lastSuccessAt)
@@ -875,6 +1202,8 @@ function Dashboard() {
       setAccountOpen(true);
       return Promise.resolve();
     }
+    autoWanted.current = false;
+    clearTimeout(retryTimer.current);
     return run(async () => {
       await permissions();
       setDevices([]);
@@ -887,8 +1216,8 @@ function Dashboard() {
       setAccountOpen(true);
       return;
     }
-    if (reconnecting.current) return;
-      if (rememberedRef.current?.address !== device.address) {
+    // Native selection cancels an older reconnect attempt; do not make the user unpair it.
+    if (rememberedRef.current?.address !== device.address) {
       setGoals(undefined);
       setRemembered(undefined);
     }
@@ -941,6 +1270,7 @@ function Dashboard() {
         </View>
       )}
       <ScrollView
+        onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
         scrollEnabled={!scrubbingHeart}
         ref={scroll}
         contentOffset={{
@@ -963,7 +1293,10 @@ function Dashboard() {
           scroll.current?.scrollTo({ y, animated: false });
           pendingScroll.current = null;
         }}
-        contentContainerStyle={s.page}
+        contentContainerStyle={[
+          s.page,
+          { maxWidth: pageWidth, paddingHorizontal: pagePadding },
+        ]}
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
@@ -1071,6 +1404,60 @@ function Dashboard() {
             </Text>
           </View>
         )}
+        {account?.token && (page === 'Home' || page === 'Health') && (
+          <WellnessCard
+            key={scoreScope ?? 'no-scores'}
+            colors={colors}
+            result={wellness}
+            cached={wellnessCached}
+            open={setPage}
+          />
+        )}
+        {account?.token && isWellnessPage(page) && (
+          <WellnessDetails
+            key={`${scoreScope}:${page}`}
+            page={page}
+            colors={colors}
+            result={wellness}
+            cached={wellnessCached}
+            error={wellnessError}
+            status={uploadStatus}
+            refresh={() => {
+              wellnessSync.current?.resume().catch(() => {});
+              refreshWellness().catch(() => {});
+            }}
+            confirmCalibration={() =>
+              Alert.alert(
+                'Record cuff calibration?',
+                'Only record this after completing the band’s calibration with an upper-arm cuff. This action records the date; it does not calibrate the band.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Record completed calibration',
+                    onPress: () => {
+                      const current = accountRef.current,
+                        deviceId = rememberedRef.current?.address;
+                      if (!current || !deviceId) return;
+                      confirmCuffCalibration(
+                        current.backendUrl,
+                        current.token,
+                        deviceId,
+                      )
+                        .then(() => refreshWellness())
+                        .catch(failure =>
+                          setWellnessError(
+                            failure instanceof Error
+                              ? failure.message
+                              : String(failure),
+                          ),
+                        );
+                    },
+                  },
+                ],
+              )
+            }
+          />
+        )}
         {(measuring || advancedMeasurement) &&
           !(page === 'ECG' && advancedMeasurement === 'ecg') && (
             <View style={s.card}>
@@ -1104,7 +1491,7 @@ function Dashboard() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Edit fitness goals"
-                    onPress={() => setPage('Settings')}
+                    onPress={() => setPage('User details')}
                     style={s.goalLink}
                   >
                     <Text style={s.accentSmall}>EDIT GOALS ↗</Text>
@@ -1279,11 +1666,12 @@ function Dashboard() {
               )
                 .filter(
                   ([destination]) =>
-                    destination !== 'Safety' ||
-                    (connected &&
-                      (capabilities.safety === true ||
-                        capabilities.contacts === true ||
-                        capabilities.events === true)),
+                    (destination !== 'Cycle' || !isMaleProfile) &&
+                    (destination !== 'Safety' ||
+                      (connected &&
+                        (capabilities.safety === true ||
+                          capabilities.contacts === true ||
+                          capabilities.events === true))),
                 )
                 .map(([destination, description], index) => {
                   const tone = tilePalette(destination, colors);
@@ -1296,7 +1684,14 @@ function Dashboard() {
                       accessibilityRole="button"
                       accessibilityLabel={`Open ${destination.toLowerCase()}`}
                       onPress={() => setPage(destination)}
-                      style={s.navigationCard}
+                      style={[
+                        s.navigationCard,
+                        {
+                          width:
+                            (contentWidth - (navigationColumns - 1) * 10) /
+                            navigationColumns,
+                        },
+                      ]}
                     >
                       <View
                         style={[
@@ -1392,7 +1787,7 @@ function Dashboard() {
                           manual,
                           message: manual
                             ? `The app has disconnected. Finish releasing ${bandLabel} in Android Bluetooth settings using Disconnect or Unpair.`
-                            : 'Disconnected from the app and phone Bluetooth. Your band is ready for another device.',
+                            : 'Disconnected from this band. You can search for another band without unpairing.',
                         });
                       } catch (failure) {
                         setError(
@@ -1492,9 +1887,7 @@ function Dashboard() {
                     <Pressable
                       key={device.address}
                       accessibilityRole="button"
-                      accessibilityLabel={`Connect to ${deviceLabel(
-                        device.name,
-                      )}`}
+                      accessibilityLabel={`Connect to ${deviceLabel(device)}`}
                       disabled={
                         busy || (useCustomPassword && !/^\d{4}$/.test(password))
                       }
@@ -1502,9 +1895,7 @@ function Dashboard() {
                       style={s.device}
                     >
                       <View>
-                        <Text style={s.deviceName}>
-                          {deviceLabel(device.name)}
-                        </Text>
+                        <Text style={s.deviceName}>{deviceLabel(device)}</Text>
                         <Text style={s.caption}>
                           Band ending {device.address.slice(-5)}
                         </Text>
@@ -1521,6 +1912,38 @@ function Dashboard() {
                   )}
                 </>
               )}
+              {remembered && account?.token && band.nativeReconnectManaged && (
+                <>
+                  <Text style={s.caption}>
+                    Background connection stays active for band alerts,
+                    workouts, and transfers. Idle use does not poll the band.
+                    Reconnection pauses after repeated failures to save battery.
+                  </Text>
+                  {band.companionPresenceSupported && (
+                    <Button
+                      label="Improve background reconnection"
+                      secondary
+                      disabled={busy}
+                      onPress={() =>
+                        run(async () => {
+                          if (Number(Platform.Version) >= 33) {
+                            await PermissionsAndroid.request(
+                              PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+                            );
+                          }
+                          const enabled =
+                            await band.requestCompanionAssociation?.();
+                          if (enabled)
+                            Alert.alert(
+                              'Background reconnection ready',
+                              'Android can detect when your band returns nearby. Alerts or an active workout keep the connection running.',
+                            );
+                        })
+                      }
+                    />
+                  )}
+                </>
+              )}
             </View>
           </>
         )}
@@ -1529,7 +1952,7 @@ function Dashboard() {
             activity={activity}
             stepGoal={goals?.steps}
             colors={colors}
-            editGoal={() => setPage('Settings')}
+            editGoal={() => setPage('User details')}
             workouts={() => setPage('Workouts')}
           />
         )}
@@ -1539,7 +1962,7 @@ function Dashboard() {
             connected={connected}
             colors={colors}
             goalMinutes={goals?.sleep}
-            editGoal={() => setPage('Settings')}
+            editGoal={() => setPage('User details')}
           />
         )}
         {
@@ -1555,7 +1978,7 @@ function Dashboard() {
             onRefreshReady={registerRefresh}
             onCancelReady={registerCancel}
             onOpenEcg={() => setPage('ECG')}
-            page={page}
+            page={isWellnessPage(page) ? 'Home' : page}
             heartContent={
               <View style={s.healthContent}>
                 <View style={s.row}>
@@ -1568,7 +1991,7 @@ function Dashboard() {
                   />
                 </View>
                 <View style={s.reading}>
-                  <Text style={s.big}>{bpm ?? '—'}</Text>
+                  <FluidNumber style={s.big} value={bpm} />
                   <Text style={s.unit}>bpm</Text>
                   {measuring && <Text style={s.accentSmall}>● LIVE</Text>}
                 </View>
@@ -1637,6 +2060,7 @@ function Dashboard() {
             onMeasuringChange={setAdvancedMeasurement}
             onGoalsSaved={setGoals}
             accountProfile={account?.user.profile}
+            onOpenPage={setPage}
             onProfileSaved={async (profile: UserProfile) => {
               const current = accountRef.current;
               if (!current?.token) return;
@@ -1670,6 +2094,11 @@ function Dashboard() {
             callAlerts={callAlerts}
             onCallAlertsChange={async enabled => {
               if (enabled) {
+                if (Number(Platform.Version) >= 33) {
+                  await PermissionsAndroid.request(
+                    PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+                  );
+                }
                 const permission =
                   PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
                 if (permission) {
@@ -1698,6 +2127,7 @@ function Dashboard() {
           colors={colors}
           account={account}
           connectedAddress={connected ? remembered?.address : undefined}
+          configuredBand={{ address: remembered?.address, name: bandLabel }}
           activeDataBandAddress={activeDataBand ?? remembered?.address}
           syncedBands={syncedBands}
           syncing={cloudSyncing}
@@ -1893,9 +2323,12 @@ function Metric({
   return (
     <View style={s.summaryMetric}>
       <Text style={s.label}>{title}</Text>
-      <Text style={s.metricValue} adjustsFontSizeToFit numberOfLines={1}>
-        {value}
-      </Text>
+      <FluidValue
+        style={s.metricValue}
+        adjustsFontSizeToFit
+        numberOfLines={1}
+        value={value}
+      />
       <Text style={s.caption}>{unit}</Text>
     </View>
   );
@@ -1905,7 +2338,9 @@ export default function App() {
   return (
     <ThemeContext.Provider value={isDark ? darkTheme : lightTheme}>
       <SafeAreaProvider>
-        <Dashboard />
+        <FluidMotionProvider>
+          <Dashboard />
+        </FluidMotionProvider>
       </SafeAreaProvider>
     </ThemeContext.Provider>
   );
@@ -1948,11 +2383,11 @@ const createStyles = (c: Palette) =>
       fontWeight: '600',
       color: c.text,
     },
-    navigationList: { gap: 10 },
+    navigationList: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
     openAction: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     navigationCard: {
       width: '100%',
-      height: 108,
+      minHeight: 108,
       flexDirection: 'row',
       alignItems: 'center',
       gap: 12,
@@ -1964,6 +2399,7 @@ const createStyles = (c: Palette) =>
     },
     navigationCopy: {
       flex: 1,
+      minWidth: 0,
       gap: 4,
     },
     tileTitle: {

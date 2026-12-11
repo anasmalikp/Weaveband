@@ -1,4 +1,12 @@
-import { validateBandName } from '../bandName';
+import { validateBandName, bandDisplayName } from '../bandName';
+
+test('shows the exact configured name with no model detection or capitalization changes', () => {
+  expect(bandDisplayName('vanta')).toBe('vanta');
+  expect(bandDisplayName('My daily band')).toBe('My daily band');
+  expect(bandDisplayName('Evening  band')).toBe('Evening  band');
+  expect(bandDisplayName(undefined)).toBe('Band');
+  expect(bandDisplayName('   ')).toBe('Band');
+});
 
 test('validates the actual UTF-8 byte budget, including non-ASCII names', () => {
   expect(validateBandName('  My Band  ', 8)).toBe('My Band');

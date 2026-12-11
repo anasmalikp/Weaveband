@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import type { Palette } from './theme';
+import { bandDisplayName } from './bandName';
 import {
   DEFAULT_BACKEND_URL,
   loginAccount,
@@ -26,6 +27,7 @@ type Props = {
   colors: Palette;
   account?: AccountState;
   connectedAddress?: string;
+  configuredBand?: { address?: string; name: string };
   activeDataBandAddress?: string;
   syncedBands: SyncedBandSummary[];
   syncing: boolean;
@@ -37,11 +39,7 @@ type Props = {
   onSyncNow: () => void;
   onViewBandData: (bandAddress: string) => void;
   onAdoptBandData: (sourceBandAddress: string) => void;
-  onUnpairBand: (
-    bandAddress: string,
-    bandName: string,
-    purge: boolean,
-  ) => void;
+  onUnpairBand: (bandAddress: string, bandName: string, purge: boolean) => void;
 };
 
 export default function AccountModal({
@@ -49,6 +47,7 @@ export default function AccountModal({
   colors,
   account,
   connectedAddress,
+  configuredBand,
   activeDataBandAddress,
   syncedBands,
   syncing,
@@ -253,9 +252,14 @@ export default function AccountModal({
                 ) : (
                   syncedBands.map(band => {
                     const isConnected = band.bandAddress === connectedAddress;
-                    const isViewing = band.bandAddress === activeDataBandAddress;
+                    const isViewing =
+                      band.bandAddress === activeDataBandAddress;
                     const isPaired = band.isPaired !== false;
-                    const displayName = band.bandName || 'Fitness Band';
+                    const displayName = bandDisplayName(
+                      band.bandAddress === configuredBand?.address
+                        ? configuredBand.name
+                        : band.bandName,
+                    );
                     return (
                       <View key={band.bandAddress} style={s.card}>
                         <View style={s.header}>

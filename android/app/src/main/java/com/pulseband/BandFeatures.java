@@ -27,13 +27,19 @@ final class BandFeatures {
   private int epoch;
   private boolean attached;
   private int historyDays = 3;
+  private com.veepoo.protocol.model.enums.EFunctionStatus heartSupport;
+  private Boolean workoutGps;
+
+  void setHeartSupport(com.veepoo.protocol.model.enums.EFunctionStatus value) {
+    heartSupport = value;
+  }
 
   void setHistoryDays(int days) {
     if (days > 0) historyDays = Math.min(7, days);
   }
 
   private java.util.function.Consumer<IntConsumer> stopMeasurement;
-  private BandModule.FeatureRequest safetyRequest, eventRequest;
+  private BandConnectionManager.FeatureRequest safetyRequest, eventRequest;
   private boolean requestedSafety;
   private final Map<String, AutoMeasureData> auto = new LinkedHashMap<>();
   private CustomSettingData customSetting;
@@ -72,6 +78,8 @@ final class BandFeatures {
     safetyRequest = null;
     eventRequest = null;
     historyDays = 3;
+    heartSupport = null;
+    workoutGps = null;
   }
 
   WritableMap capabilities(VPOperateManager manager) {
@@ -79,6 +87,11 @@ final class BandFeatures {
     support = VpSpGetUtil.getVpSpVariInstance(context);
     WritableMap m = Arguments.createMap();
     m.putBoolean("oxygen", support.isSupportSpo2h());
+    if (heartSupport == null || heartSupport == EFunctionStatus.UNKONW) m.putNull("heart");
+    else m.putBoolean("heart", heartSupport.isHaveFunction());
+    m.putBoolean("fiveMinuteHeart", support.isSupportFivemiuteHeart());
+    m.putString("hrvMetric", "sdk-unspecified");
+    m.putString("temperatureDataUnit", "unknown");
     m.putBoolean("bloodPressure", support.isSupportBp());
     m.putBoolean("temperature", support.isSupportReadTempture());
     m.putBoolean("temperatureMeasure", support.isSupportCheckTemptureByApp());
@@ -100,6 +113,8 @@ final class BandFeatures {
     m.putBoolean("autoMonitoring", support.isSupportAutoMeasure());
     m.putBoolean("manualHistory", support.isSupportReadDeviceManual());
     m.putBoolean("workouts", support.isSupportSportModel());
+    if (workoutGps == null) m.putNull("workoutGps");
+    else m.putBoolean("workoutGps", workoutGps);
     m.putBoolean("workoutControl", support.isSupportSportStatus());
     m.putBoolean("legacyWorkoutControl", support.isSupportAppOpenSport());
     m.putBoolean("reminders", support.isSupportHealthRemind());
@@ -152,10 +167,17 @@ final class BandFeatures {
         listener(
             IDeviceControlPhoneModelState.class,
             (name, args) ->
-                report.accept(
-                    "buttonEvent", Collections.singletonMap("action", name))));
-    if (support.isSupportSportStatus())
-      sdk.setSportControlReportListener(data -> report.accept("workout", data));
+                report.accept("buttonEvent", Collections.singletonMap("action", name))));
+    // Listener registration is local. Capability packets can arrive after attach().
+    sdk.setSportControlReportListener(data -> report.accept("workout", data));
+    sdk.setNewSportDataReportListener(listener(ISportModelStateListener.class, (name, args) -> {
+        if (name.equals("onSportModelStateChange") && args.length > 0) report.accept("workout", args[0]);
+        else if (name.equals("onSportStopped")) {
+          SportModelStateData stopped = new SportModelStateData();
+          stopped.setOprateStauts(ECheckWear.CLOSE_SUCCESS);
+          report.accept("workout", stopped);
+        }
+      }));
     if (support.isSupportRemindEvent())
       sdk.setReminderEventReportListener(
           listener(
@@ -216,7 +238,7 @@ final class BandFeatures {
   }
 
   void execute(
-      VPOperateManager manager, String action, ReadableMap options, BandModule.FeatureRequest r) {
+      VPOperateManager manager, String action, ReadableMap options, BandConnectionManager.FeatureRequest r) {
     capabilities(manager);
     switch (action) {
       case "renameBand":
@@ -380,36 +402,33 @@ final class BandFeatures {
     }
   }
 
-  void sendCallAlert(String name, String number) {
-    if (sdk == null) return;
+  void sendCallAlert(String name, String number, IntConsumer done) {
+    if (sdk == null) { done.accept(-1); return; }
     String label = (name == null || name.isEmpty()) ? "Incoming call" : name;
     String phone = (number == null || number.isEmpty()) ? "Call" : number;
-    sdk.sendSocialMsgContent(
-        code -> {}, new ContentPhoneSetting(ESocailMsg.PHONE, label, phone));
+    sdk.sendSocialMsgContent(done::accept, new ContentPhoneSetting(ESocailMsg.PHONE, label, phone));
   }
 
-  void clearCallAlert() {
-    if (sdk == null) return;
-    sdk.offhookOrIdlePhone(code -> {});
+  void clearCallAlert(IntConsumer done) {
+    if (sdk == null) { done.accept(-1); return; }
+    sdk.offhookOrIdlePhone(done::accept);
   }
 
-  void sendSmsAlert(String sender, String body) {
-    if (sdk == null) return;
+  void sendSmsAlert(String sender, String body, IntConsumer done) {
+    if (sdk == null) { done.accept(-1); return; }
     String who = (sender == null || sender.isEmpty()) ? "Message" : sender;
     String text = (body == null || body.isEmpty()) ? "New message" : body;
-    sdk.sendSocialMsgContent(
-        code -> {}, new ContentSmsSetting(ESocailMsg.SMS, who, who, text));
+    sdk.sendSocialMsgContent(done::accept, new ContentSmsSetting(ESocailMsg.SMS, who, who, text));
   }
 
-  void sendSocialAlert(ESocailMsg app, String title, String body) {
-    if (sdk == null) return;
+  void sendSocialAlert(ESocailMsg app, String title, String body, IntConsumer done) {
+    if (sdk == null) { done.accept(-1); return; }
     String who = (title == null || title.isEmpty()) ? "Notification" : title;
     String text = (body == null || body.isEmpty()) ? "New message" : body;
-    sdk.sendSocialMsgContent(
-        code -> {}, new ContentSocailSetting(app, who, text));
+    sdk.sendSocialMsgContent(done::accept, new ContentSocailSetting(app, who, text));
   }
 
-  private void enableCallAlerts(boolean enabled, BandModule.FeatureRequest r) {
+  private void enableCallAlerts(boolean enabled, BandConnectionManager.FeatureRequest r) {
     sdk.readSocialMsg(
         r::write,
         new ISocialMsgDataListener() {
@@ -445,7 +464,7 @@ final class BandFeatures {
         });
   }
 
-  private void measure(String kind, BandModule.FeatureRequest r) {
+  private void measure(String kind, BandConnectionManager.FeatureRequest r) {
     if (kind.equals("ecg")) {
       require(support.isSupportECG());
       EcgRecording ecg =
@@ -455,6 +474,7 @@ final class BandFeatures {
       ecg.start();
       return;
     }
+    final int[] bodyContactLosses = {0};
     BiConsumer<String, Object[]> callback =
         (name, args) ->
             r.post(
@@ -543,6 +563,18 @@ final class BandFeatures {
                       && args.length > 0
                       && args[0] instanceof Integer) {
                     r.progress(kind, (Integer) args[0]);
+                    if (kind.equals("bodyComposition") && args.length > 1 && args[1] instanceof Integer) {
+                      boolean contact = ((Integer) args[1]) == 0;
+                      WritableMap event = Arguments.createMap();
+                      event.putString("kind", kind);
+                      event.putBoolean("contact", contact);
+                      emit.accept("featureContact", event);
+                      bodyContactLosses[0] = contact ? 0 : bodyContactLosses[0] + 1;
+                      if (bodyContactLosses[0] >= 4) {
+                        completeMeasurement(r, null, "Contact was lost. Touch the second button gently and try again.");
+                        return;
+                      }
+                    }
                   } else if (name.equals("onDetectStop")
                       || name.equals("onBloodGlucoseStopDetect")) {
                     completeMeasurement(
@@ -612,7 +644,7 @@ final class BandFeatures {
     }
   }
 
-  private void completeMeasurement(BandModule.FeatureRequest r, WritableMap value, String error) {
+  private void completeMeasurement(BandConnectionManager.FeatureRequest r, WritableMap value, String error) {
     if (!isMeasuring()) return;
     stop(
         code ->
@@ -632,7 +664,7 @@ final class BandFeatures {
     return new ReadOriginSetting(day, 1, oneDay, historyDays);
   }
 
-  private void metricHistory(String kind, ReadableMap options, BandModule.FeatureRequest r) {
+  private void metricHistory(String kind, ReadableMap options, BandConnectionManager.FeatureRequest r) {
     List<WritableMap> result = new ArrayList<>();
     BiConsumer<String, Object[]> cb =
         (name, args) ->
@@ -679,7 +711,7 @@ final class BandFeatures {
     }
   }
 
-  private void daily(BandModule.FeatureRequest r, boolean heartOnly, ReadableMap options) {
+  private void daily(BandConnectionManager.FeatureRequest r, boolean heartOnly, ReadableMap options) {
     List<WritableMap> result = new ArrayList<>();
     BiConsumer<String, Object[]> cb =
         (name, args) ->
@@ -751,7 +783,7 @@ final class BandFeatures {
     if (!v.toHashMap().isEmpty()) add(result, "daily", d.getmTime(), v);
   }
 
-  private void manual(BandModule.FeatureRequest r) {
+  private void manual(BandConnectionManager.FeatureRequest r) {
     require(support.isSupportReadDeviceManual());
     List<WritableMap> result = new ArrayList<>();
     sdk.readDeviceManualData(
@@ -783,6 +815,8 @@ final class BandFeatures {
                                   (int) record.getDouble("timeStamp"));
                           record.putString("date", time.getDateForDb());
                           record.putString("clock", time.getClockAndSecond());
+                          RecordedTime.epoch(
+                              record, (long) record.getDouble("timeStamp") * 1000, "sdk-epoch");
                           WritableMap values = snapshot(data);
                           alias(values, "bloodGlucoseValue", "glucose");
                           alias(values, "bloodGlucose", "glucose");
@@ -804,9 +838,11 @@ final class BandFeatures {
       values.putDouble(to, values.getDouble(from));
   }
 
-  private void workouts(BandModule.FeatureRequest r) {
+  private void workouts(BandConnectionManager.FeatureRequest r) {
     require(support.isSupportSportModel());
     List<WritableMap> result = new ArrayList<>();
+    Map<String, WritableMap> gpsHeaders = new LinkedHashMap<>();
+    WorkoutRouteData routes = new WorkoutRouteData();
     sdk.readSportModelOrigin(
         r::write,
         listener(
@@ -814,7 +850,32 @@ final class BandFeatures {
             (name, args) ->
                 r.post(
                     () -> {
-                      if (name.equals("onReadOriginComplete")) r.resolve(array(result));
+                      if (name.equals("onReadOriginComplete")) {
+                        if (workoutGps == null && !result.isEmpty()) workoutGps = false;
+                        for (Map.Entry<String, WritableMap> header : gpsHeaders.entrySet()) {
+                          WritableArray points = Arguments.createArray();
+                          for (WorkoutRouteData.Point point : routes.points(header.getKey())) {
+                            WritableMap p = Arguments.createMap();
+                            p.putDouble("latitude", point.latitude); p.putDouble("longitude", point.longitude);
+                            p.putInt("minute", point.minute); p.putInt("index", point.index);
+                            p.putBoolean("breakBefore", point.breakBefore);
+                            if (point.signal != null) p.putInt("signal", point.signal);
+                            if (point.sportState != null) p.putInt("sportState", point.sportState);
+                            points.pushMap(p);
+                          }
+                          header.getValue().putArray("route", points);
+                          header.getValue().putBoolean("routeTruncated", routes.truncated(header.getKey()));
+                        }
+                        r.resolve(array(result));
+                      }
+                      else if (name.equals("onItemChangeListListener") && args.length > 0 && args[0] instanceof List) {
+                        for (Object value : (List<?>) args[0]) {
+                          if (!(value instanceof SportModelOriginItemData)) continue;
+                          SportModelOriginItemData item = (SportModelOriginItemData) value;
+                          routes.add(workoutKey(item.getDate(), item.getStartTime(), item.getCrc()), item.getMinute(), item.isHasGpsInfo(),
+                              item.getLatArray(), item.getLngArray(), item.getSignalArray(), item.getSportStateArray());
+                        }
+                      }
                       else if (name.equals("onReadOriginProgress"))
                         r.progress("workouts", Math.round((Float) args[0] * 100));
                       else if ((name.equals("onHeadChangeListListener")
@@ -823,6 +884,12 @@ final class BandFeatures {
                         WritableMap record = snapshot(args[0]);
                         record.putBoolean(
                             "gpsFormat", name.equals("onGPSWatchSportModeHeadChange"));
+                        if (name.equals("onGPSWatchSportModeHeadChange")) {
+                          workoutGps = true;
+                          SportModelGPSWatchOriginHeadData head = (SportModelGPSWatchOriginHeadData) args[0];
+                          String key = workoutKey(head.getDate(), head.getStartTime(), head.getCrc());
+                          if (key != null) gpsHeaders.put(key, record);
+                        }
                         int sportId =
                             name.equals("onGPSWatchSportModeHeadChange")
                                 ? ((SportModelGPSWatchOriginHeadData) args[0]).getSportType()
@@ -834,7 +901,12 @@ final class BandFeatures {
                     })));
   }
 
-  private void workout(ReadableMap o, BandModule.FeatureRequest r) {
+  private static String workoutKey(String date, TimeData start, int crc) {
+    if (date == null || date.isEmpty() || start == null) return null;
+    return date + "|" + start.getHour() + ":" + start.getMinute() + ":" + start.getSecond() + "|" + crc;
+  }
+
+  private void workout(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     ESportType type = ESportType.valueOf(o.getString("sport"));
     String control = o.getString("control");
     if (support.isSupportSportStatus()) {
@@ -887,7 +959,7 @@ final class BandFeatures {
     }
   }
 
-  private void autoSettings(ReadableMap o, BandModule.FeatureRequest r) {
+  private void autoSettings(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportAutoMeasure());
     IAutoMeasureSettingDataListener l =
         listener(
@@ -979,8 +1051,7 @@ final class BandFeatures {
     m.putMap(
         "fallDetection",
         customEntry(
-            d.getFallDetection(),
-            d.getFallDetection() != null && d.getFallDetection().isOpen()));
+            d.getFallDetection(), d.getFallDetection() != null && d.getFallDetection().isOpen()));
     return m;
   }
 
@@ -989,7 +1060,7 @@ final class BandFeatures {
     return enabled ? EFunctionStatus.SUPPORT_OPEN : EFunctionStatus.SUPPORT_CLOSE;
   }
 
-  private void customAutoSettings(ReadableMap o, BandModule.FeatureRequest r) {
+  private void customAutoSettings(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     if (o == null) {
       sdk.readCustomSetting(
           r::write,
@@ -1009,7 +1080,14 @@ final class BandFeatures {
       throw new IllegalArgumentException("Read custom monitoring settings before editing.");
     for (String key :
         new String[] {
-          "heart", "bp", "hrv", "temperature", "stress", "glucose", "bloodComponents", "fallDetection"
+          "heart",
+          "bp",
+          "hrv",
+          "temperature",
+          "stress",
+          "glucose",
+          "bloodComponents",
+          "fallDetection"
         })
       if (o.hasKey(key) && !AutoDetectState.supports(customSetting, key))
         throw new IllegalArgumentException(
@@ -1097,7 +1175,7 @@ final class BandFeatures {
     return m;
   }
 
-  private void spo2AutoSettings(ReadableMap o, BandModule.FeatureRequest r) {
+  private void spo2AutoSettings(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     IAllSetDataListener l =
         data ->
             r.post(
@@ -1139,7 +1217,7 @@ final class BandFeatures {
             enabled ? 1 : 0));
   }
 
-  private void renameBand(ReadableMap options, BandModule.FeatureRequest r) {
+  private void renameBand(ReadableMap options, BandConnectionManager.FeatureRequest r) {
     String name =
         options.hasKey("name") && !options.isNull("name") ? options.getString("name").trim() : "";
     int maxBytes = support.getCPUType() == 1 ? 18 : 8;
@@ -1186,7 +1264,7 @@ final class BandFeatures {
         r::write);
   }
 
-  private void reminderSettings(ReadableMap o, BandModule.FeatureRequest r) {
+  private void reminderSettings(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportHealthRemind());
     IHealthRemindListener l =
         listener(
@@ -1229,7 +1307,7 @@ final class BandFeatures {
         r::write);
   }
 
-  private void women(ReadableMap o, BandModule.FeatureRequest r) {
+  private void women(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportWomenSetting());
     IWomenDataListener l =
         data ->
@@ -1264,7 +1342,7 @@ final class BandFeatures {
                 Integer.parseInt(date[0]), Integer.parseInt(date[1]), Integer.parseInt(date[2]))));
   }
 
-  private void find(boolean enabled, BandModule.FeatureRequest r) {
+  private void find(boolean enabled, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportFindDeviceByPhone());
     IFindDevicelistener l =
         listener(
@@ -1280,7 +1358,7 @@ final class BandFeatures {
     else sdk.stopFindDeviceByPhone(r::write, l);
   }
 
-  private void contact(ReadableMap o, BandModule.FeatureRequest r) {
+  private void contact(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportContactFunction());
     IContactOptListener l =
         listener(
@@ -1310,7 +1388,7 @@ final class BandFeatures {
     sdk.setContactSOSState(o.getBoolean("enabled"), c, l, r::write);
   }
 
-  private void addContact(ReadableMap o, BandModule.FeatureRequest r) {
+  private void addContact(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportContactFunction());
     String name = o != null && o.hasKey("name") ? String.valueOf(o.getString("name")).trim() : "";
     String phone =
@@ -1342,7 +1420,7 @@ final class BandFeatures {
     sdk.addContact(c, l, r::write);
   }
 
-  private void deleteContact(ReadableMap o, BandModule.FeatureRequest r) {
+  private void deleteContact(ReadableMap o, BandConnectionManager.FeatureRequest r) {
     require(support.isSupportContactFunction());
     int id = o != null && o.hasKey("id") ? o.getInt("id") : -1;
     Contact c = contacts.get(id);
@@ -1475,6 +1553,7 @@ final class BandFeatures {
     m.putString("kind", kind);
     m.putMap("values", values);
     if (time != null) {
+      RecordedTime.local(m, time);
       m.putString("date", time.getDateForDb());
       m.putString("clock", time.getClock());
     }

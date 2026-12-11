@@ -1,6 +1,13 @@
 <resources>
     <string name="health_widget_name">Weave Band daily overview</string>
-    <string name="health_widget_description">Your saved steps, heart rate and sleep at a glance. Tap to open Weave Band.</string>
+    <string name="health_widget_description">Daily steps, heart rate and sleep on a translucent gradient. Refresh steps directly from your band.</string>
+    <style name="HealthWidgetText">
+        <item name="android:textColor">#FAFCFF</item>
+        <item name="android:shadowColor">#6607131D</item>
+        <item name="android:shadowDx">0</item>
+        <item name="android:shadowDy">1</item>
+        <item name="android:shadowRadius">1.5</item>
+    </style>
     <style name="HealthWidgetValue">
         <item name="android:textColor">#F4F6FA</item>
         <item name="android:textSize">20sp</item>

@@ -38,6 +38,6 @@ if($Action -eq 'install') {
   }
   if(!(Test-Path -LiteralPath $Apk)) { throw "APK not found: $Apk" }
   Invoke-Adb -Arguments @('-s',$profile.address,'install','-r',$Apk) | Out-Host
-  Invoke-Adb -Arguments @('-s',$profile.address,'shell','am','start','-n','com.weaveband/.MainActivity') | Out-Host
+  Invoke-Adb -Arguments @('-s',$profile.address,'shell','am','start','-n','com.weaveband/com.pulseband.MainActivity') | Out-Host
 }
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Palette } from './theme';
+import { FluidNumber, FluidValue, FluidProgress } from './FluidMotion';
 
 export default function ActivityDetails({
   activity,
@@ -41,15 +42,19 @@ export default function ActivityDetails({
             <Text style={[s.link, { color: colors.accent }]}>Edit goal ›</Text>
           </Pressable>
         </View>
-        <Text style={[s.steps, { color: colors.text }]}>
-          {activity?.steps.toLocaleString() ?? '—'}
-        </Text>
+        <FluidNumber
+          value={activity?.steps}
+          style={[s.steps, { color: colors.text }]}
+        />
         <Text style={[s.body, { color: colors.caption }]}>
           {stepGoal
             ? `of ${stepGoal.toLocaleString()} steps`
             : 'Set a daily step goal to track your progress.'}
         </Text>
-        <View
+        <FluidProgress
+          value={percent ?? 0}
+          color={colors.accent}
+          trackColor={colors.secondary}
           accessibilityRole="progressbar"
           accessibilityLabel="Daily step goal progress"
           accessibilityValue={
@@ -62,18 +67,8 @@ export default function ActivityDetails({
                   text: `${percent}% of goal`,
                 }
           }
-          style={[s.track, { backgroundColor: colors.secondary }]}
-        >
-          <View
-            style={[
-              s.fill,
-              {
-                width: `${Math.max(0, Math.min(100, percent ?? 0))}%`,
-                backgroundColor: colors.accent,
-              },
-            ]}
-          />
-        </View>
+          style={s.track}
+        />
         <Text style={[s.body, { color: colors.text }]}>
           {percent === undefined
             ? 'Pull down to refresh your readings.'
@@ -96,10 +91,10 @@ export default function ActivityDetails({
         ].map(([label, value, unit]) => (
           <View key={label} style={[s.metric, { borderColor: colors.divider }]}>
             <Text style={[s.body, { color: colors.caption }]}>{label}</Text>
-            <Text style={[s.value, { color: colors.text }]}>
-              {value}{' '}
-              <Text style={[s.body, { color: colors.caption }]}>{unit}</Text>
-            </Text>
+            <FluidValue
+              value={`${value} ${unit}`}
+              style={[s.value, { color: colors.text }]}
+            />
           </View>
         ))}
       </View>

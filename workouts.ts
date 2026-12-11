@@ -1,4 +1,57 @@
-import type { DeviceRecord } from './health';
+import type { Capabilities, DeviceRecord } from './health';
+
+export type RoutePoint = {
+  latitude: number;
+  longitude: number;
+  minute: number;
+  index: number;
+  breakBefore: boolean;
+  signal?: number;
+  sportState?: number;
+};
+export function workoutRoute(record: DeviceRecord): RoutePoint[] {
+  if (
+    record.gpsFormat !== true ||
+    record.hasGpsInfo === false ||
+    !Array.isArray(record.route)
+  )
+    return [];
+  let gap = true;
+  return record.route.slice(0, 10000).flatMap(value => {
+    if (!value || typeof value !== 'object') {
+      gap = true;
+      return [];
+    }
+    const point = value as RoutePoint;
+    if (
+      !Number.isFinite(point.latitude) ||
+      !Number.isFinite(point.longitude) ||
+      Math.abs(point.latitude) > 90 ||
+      Math.abs(point.longitude) > 180 ||
+      (point.latitude === 0 && point.longitude === 0) ||
+      !Number.isInteger(point.minute) ||
+      point.minute < 0 ||
+      !Number.isInteger(point.index) ||
+      point.index < 0
+    ) {
+      gap = true;
+      return [];
+    }
+    const result = { ...point, breakBefore: gap || point.breakBefore === true };
+    gap = false;
+    return [result];
+  });
+}
+export function workoutGpsSupport(
+  caps: Capabilities,
+  history?: DeviceRecord[],
+): boolean | undefined {
+  if (history?.some(record => record.gpsFormat === true)) return true;
+  if (typeof caps.workoutGps === 'boolean') return caps.workoutGps;
+  if (history?.length && history.every(record => record.gpsFormat === false))
+    return false;
+  return undefined;
+}
 
 export const activities = [
   {
@@ -7,7 +60,7 @@ export const activities = [
     title: 'Outdoor walk',
     subtitle: 'Find your everyday rhythm.',
     kind: 'walk',
-    focus: ['distance', 'pace', 'heart', 'energy'],
+    focus: ['distance', 'speed', 'heart', 'energy'],
     hint: 'Wear the band snugly. Choose a comfortable route and build your rhythm.',
     outdoor: true,
   },
@@ -17,7 +70,7 @@ export const activities = [
     title: 'Outdoor run',
     subtitle: 'Make every kilometer count.',
     kind: 'run',
-    focus: ['distance', 'pace', 'heart', 'energy'],
+    focus: ['distance', 'speed', 'heart', 'energy'],
     hint: 'Start at an easy pace. GPS status appears when your band reports it.',
     outdoor: true,
   },
@@ -27,7 +80,7 @@ export const activities = [
     title: 'Indoor run',
     subtitle: 'Your pace. Your space.',
     kind: 'run',
-    focus: ['pace', 'distance', 'heart', 'energy'],
+    focus: ['speed', 'distance', 'heart', 'energy'],
     hint: 'Give yourself room to move. Indoor distance is estimated by the band.',
     outdoor: false,
   },
@@ -47,7 +100,7 @@ export const activities = [
     title: 'Hiking',
     subtitle: 'Take the scenic route.',
     kind: 'hike',
-    focus: ['distance', 'pace', 'heart', 'energy'],
+    focus: ['distance', 'speed', 'heart', 'energy'],
     hint: 'Check your route before setting out. Your band supplies the activity measurements.',
     outdoor: true,
   },
@@ -108,6 +161,17 @@ export function numberField(record: DeviceRecord, ...keys: string[]) {
       return n;
   }
   return undefined;
+}
+export function hasWorkoutTelemetry(record: DeviceRecord) {
+  return [
+    'sportDuration',
+    'distance',
+    'heartRate',
+    'calories',
+    'pace',
+    'speed',
+    'stepCount',
+  ].some(key => numberField(record, key) !== undefined);
 }
 export function workoutPhase(record: DeviceRecord): WorkoutPhase | undefined {
   const state = record.runState;
@@ -214,25 +278,28 @@ export function workoutMetrics(
     : average && average <= 254
     ? average
     : numberField(record, 'averRate');
+  const directSpeed = live ? numberField(record, 'speed') : undefined;
+  const paceParts =
+    !live && typeof record.peisuFormat === 'string'
+      ? record.peisuFormat.match(/^(\d{1,2}):([0-5]\d)$/)
+      : undefined;
   const pace = live
     ? numberField(record, 'pace')
-    : meters && duration
-    ? Math.round((duration * 1000) / meters)
+    : paceParts
+    ? Number(paceParts[1]) * 60 + Number(paceParts[2])
     : undefined;
   const speed = live
-    ? numberField(record, 'speed')
+    ? directSpeed && directSpeed > 0
+      ? directSpeed
+      : pace && pace > 0
+      ? 3600000 / pace
+      : directSpeed
     : meters !== undefined && duration
     ? (meters / duration) * 3600
+    : pace && pace > 0
+    ? 3600000 / pace
     : undefined;
   const steps = numberField(record, 'stepCount');
-  const paceText =
-    pace && pace < 3600
-      ? `${Math.floor(pace / 60)}:${String(pace % 60).padStart(2, '0')}`
-      : !live &&
-        typeof record.peisuFormat === 'string' &&
-        /^\d{1,2}:\d{2}$/.test(record.peisuFormat)
-      ? record.peisuFormat
-      : '—';
   return [
     {
       key: 'duration',
@@ -257,12 +324,6 @@ export function workoutMetrics(
       label: live ? 'Heart rate' : 'Average heart rate',
       value: heart && heart <= 254 ? String(Math.round(heart)) : '—',
       unit: 'bpm',
-    },
-    {
-      key: 'pace',
-      label: live ? 'Pace' : 'Average pace',
-      value: paceText,
-      unit: 'min/km',
     },
     {
       key: 'speed',

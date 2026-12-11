@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import type { Palette } from './theme';
 import ProgressRing from './ProgressRing';
+import { FluidNumber } from './FluidMotion';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -26,6 +27,9 @@ export type TileTone = {
 
 const tileHex: Record<string, { dark: string; light: string }> = {
   BATTERY: { dark: '#34D399', light: '#059669' },
+  'Readiness score': { dark: '#67DCC5', light: '#137D70' },
+  'Sleep score': { dark: '#B5A0F5', light: '#8164CF' },
+  'Stress score': { dark: '#E9B487', light: '#A76C3E' },
   'LATEST PULSE': { dark: '#FB7185', light: '#E11D48' },
   'HEART RATE': { dark: '#FB7185', light: '#E11D48' },
   heartRate: { dark: '#FB7185', light: '#E11D48' },
@@ -115,6 +119,8 @@ export function FitnessTile({
   onPress,
   accessibilityRole,
   accessibilityLabel,
+  accessibilityHint,
+  accessibilityValue,
   testID,
   children,
 }: {
@@ -125,6 +131,10 @@ export function FitnessTile({
   onPress?: () => void;
   accessibilityRole?: 'button' | 'none';
   accessibilityLabel?: string;
+  accessibilityHint?: string;
+  accessibilityValue?: React.ComponentProps<
+    typeof Pressable
+  >['accessibilityValue'];
   testID?: string;
   children: React.ReactNode;
 }) {
@@ -269,6 +279,8 @@ export function FitnessTile({
       <AnimatedPressable
         accessibilityRole={accessibilityRole ?? 'button'}
         accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        accessibilityValue={accessibilityValue}
         testID={testID}
         onPress={onPress}
         onPressIn={() => {
@@ -480,9 +492,11 @@ export function GoalRing({
           ringColor={tone.accent}
           trackColor={tone.accent + '20'}
         />
-        <Text style={[s.percent, { color: colors.text }]}>
-          {percent === undefined ? '—' : `${percent}%`}
-        </Text>
+        <FluidNumber
+          value={percent}
+          format={number => `${Math.round(number)}%`}
+          style={[s.percent, { color: colors.text }]}
+        />
         <Text style={[s.centerLabel, { color: colors.caption }]}>
           {target ? 'OF GOAL' : 'SET GOAL'}
         </Text>

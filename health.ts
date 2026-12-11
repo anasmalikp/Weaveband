@@ -1,5 +1,5 @@
 export type DeviceRecord = Record<string, unknown>;
-export type Capabilities = Record<string, boolean | number>;
+export type Capabilities = Record<string, boolean | number | string | null>;
 export interface DeviceAPI {
   requestHomeWidget?(): Promise<boolean>;
   getFeatures(): Promise<Capabilities>;
@@ -41,8 +41,8 @@ const fields: Record<string, [string, string, number, number]> = {
   bloodOxygenValue: ['Blood oxygen', '%', 0, 100],
   heartRate: ['Heart rate', 'bpm', 0, 254],
   heart: ['Heart rate', 'bpm', 0, 254],
-  hrv: ['HRV', 'ms', 0, 254],
-  hrvValue: ['HRV', 'ms', 0, 254],
+  hrv: ['Band HRV', '', 0, 254],
+  hrvValue: ['Band HRV', '', 0, 254],
   systolic: ['Systolic', 'mmHg', 0, 300],
   diastolic: ['Diastolic', 'mmHg', 0, 200],
   highPressure: ['Systolic', 'mmHg', 0, 300],

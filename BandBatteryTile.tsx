@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import ProgressRing from './ProgressRing';
+import { FluidNumber } from './FluidMotion';
 import { batteryEstimate, type BatteryObservation } from './battery';
 import type { Palette } from './theme';
 
@@ -77,13 +78,15 @@ export default function BandBatteryTile({
             ringColor={accent}
             trackColor={colors.secondary}
           />
-          <Text style={[s.value, { color: colors.text }]}>
-            {percentage !== undefined
-              ? `${percentage}%`
-              : battery
-              ? String(battery.value)
-              : '—'}
-          </Text>
+          <FluidNumber
+            style={[s.value, { color: colors.text }]}
+            value={percentage ?? battery?.value}
+            format={number =>
+              percentage !== undefined
+                ? `${Math.round(number)}%`
+                : String(Math.round(number))
+            }
+          />
           <Text style={[s.small, { color: colors.caption }]}>
             {percentage !== undefined
               ? charging

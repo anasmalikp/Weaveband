@@ -8,7 +8,6 @@ import android.os.PowerManager;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import com.veepoo.protocol.model.enums.ESocailMsg;
-import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -24,17 +23,8 @@ public final class PulseNotificationService extends NotificationListenerService 
               "com.samsung.android.messaging",
               "com.android.mms",
               "com.android.messaging"));
-  private static volatile WeakReference<BandModule> activeModule = new WeakReference<>(null);
   private String lastKey = "";
   private long lastAt;
-
-  static void attach(BandModule module) {
-    activeModule = new WeakReference<>(module);
-  }
-
-  static void detach(BandModule module) {
-    if (activeModule.get() == module) activeModule = new WeakReference<>(null);
-  }
 
   @Override
   public void onNotificationPosted(StatusBarNotification sbn) {
@@ -62,10 +52,7 @@ public final class PulseNotificationService extends NotificationListenerService 
     lastKey = fingerprint;
     lastAt = now;
 
-    BandModule module = activeModule.get();
-    if (module != null) {
-      module.onMessageNotification(msgType, title, body);
-    }
+    BandConnectionManager.get(this).onMessageNotification(msgType, title, body);
   }
 
   /** Skip watch vibration while the phone is unlocked and in use, or during an active call. */

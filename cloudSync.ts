@@ -2,6 +2,11 @@ import { NativeModules } from 'react-native';
 import type { DeviceRecord } from './health';
 import type { HeartPoint } from './heartHistory';
 import type { SleepRecord } from './sleep';
+import {
+  streamNames,
+  type BiometricBatch,
+  type WellnessResponse,
+} from './wellnessProtocol';
 
 export type UserProfile = {
   height?: number;
@@ -58,11 +63,25 @@ export class ApiError extends Error {
   }
 }
 
-export const DEFAULT_BACKEND_URL =
+export const DEFAULT_BACKEND_URL = 'https://weaveband-backend.onrender.com';
+
+const ORIGINAL_BACKEND_URL =
   'https://weaveband-backend-997cf.containers.snapdeploy.app';
+// When moving production again, add the retired address here for saved accounts.
+const PREVIOUS_BACKEND_URLS = [ORIGINAL_BACKEND_URL];
 
 export function normalizeBackendUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
+}
+
+/** A hosting move must not orphan pending uploads. This scope is never a request URL. */
+export function wellnessStorageOwner(url: string, userId: string): string {
+  const base = normalizeBackendUrl(url);
+  const scope =
+    base === DEFAULT_BACKEND_URL || PREVIOUS_BACKEND_URLS.includes(base)
+      ? ORIGINAL_BACKEND_URL
+      : base;
+  return `${scope}|${userId}`;
 }
 
 async function requestJson<T>(
@@ -80,12 +99,22 @@ async function requestJson<T>(
     'Content-Type': 'application/json',
   };
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
-  const response = await fetch(`${cleanBase}${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await response.text();
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 20000);
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`${cleanBase}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      signal: controller.signal,
+      body:
+        options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    text = await response.text();
+  } finally {
+    clearTimeout(deadline);
+  }
   let data: Record<string, unknown> = {};
   try {
     data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
@@ -181,7 +210,77 @@ export async function syncBandData(
     {
       method: 'POST',
       token,
-      body: payload,
+      body: {
+        ...payload,
+        heartPoints: payload.heartPoints?.filter(
+          point =>
+            Number.isFinite(point.bpm) && point.bpm > 0 && point.bpm <= 220,
+        ),
+        readings: payload.readings
+          ? Object.fromEntries(
+              Object.entries(payload.readings).map(([key, value]) => {
+                const preview = { ...value };
+                delete preview.rawAdc;
+                return [key, preview];
+              }),
+            )
+          : undefined,
+      },
+    },
+  );
+}
+
+export async function syncBiometricBatch(
+  url: string,
+  token: string,
+  deviceId: string,
+  batch: BiometricBatch,
+): Promise<{ ok: boolean; acknowledged: number }> {
+  const response = await requestJson<{ ok: boolean; acknowledged: number }>(
+    url,
+    `/api/bands/${encodeURIComponent(deviceId)}/biometrics`,
+    { method: 'POST', token, body: batch },
+  );
+  const expected = streamNames.reduce(
+    (sum, key) => sum + (batch[key]?.length ?? 0),
+    0,
+  );
+  if (response.ok !== true || response.acknowledged !== expected)
+    throw new ApiError(
+      'The server did not acknowledge the complete biometric batch.',
+      502,
+    );
+  return response;
+}
+export function fetchWellness(
+  url: string,
+  token: string,
+  deviceId: string,
+  timeZone: string,
+): Promise<WellnessResponse> {
+  return requestJson(
+    url,
+    `/api/bands/${encodeURIComponent(
+      deviceId,
+    )}/wellness?timeZone=${encodeURIComponent(timeZone)}`,
+    { token },
+  );
+}
+export function confirmCuffCalibration(
+  url: string,
+  token: string,
+  deviceId: string,
+): Promise<unknown> {
+  return requestJson(
+    url,
+    `/api/bands/${encodeURIComponent(deviceId)}/bp-calibration`,
+    {
+      method: 'POST',
+      token,
+      body: {
+        confirmedUpperArmCuff: true,
+        completedAtUtc: new Date().toISOString(),
+      },
     },
   );
 }
@@ -223,6 +322,12 @@ export async function loadAccountState(): Promise<AccountState | undefined> {
     if (typeof raw !== 'string' || !raw) return undefined;
     const parsed = JSON.parse(raw) as Partial<AccountState>;
     if (parsed.token && parsed.user?.email && parsed.backendUrl) {
+      if (
+        PREVIOUS_BACKEND_URLS.includes(normalizeBackendUrl(parsed.backendUrl))
+      ) {
+        parsed.backendUrl = DEFAULT_BACKEND_URL;
+        await saveAccountState(parsed as AccountState);
+      }
       return parsed as AccountState;
     }
     return undefined;

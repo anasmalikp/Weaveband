@@ -20,9 +20,12 @@ import type { Palette } from './theme';
 import { installedAppVersion } from './appVersion';
 import { mergeAutoEntry, mergeCustomAuto } from './autoDetect';
 import RenameBand from './RenameBand';
+import { bandDisplayName } from './bandName';
 import CycleCalendar from './CycleCalendar';
 import WorkoutsScreen from './WorkoutsScreen';
 import EcgScreen from './EcgScreen';
+import BodyCompositionGuide from './BodyCompositionGuide';
+import { FluidValue } from './FluidMotion';
 import { useEcg } from './useEcg';
 import { useWorkouts } from './useWorkouts';
 import {
@@ -56,6 +59,7 @@ type Props = {
   syncedBands?: SyncedBandSummary[];
   connectedAddress?: string;
   onOpenDevices?: () => void;
+  onOpenPage?: (page: FeaturePage) => void;
   onBandNameSaved?: (name: string) => void;
   sharedHistory?: DeviceRecord[];
   sharedSyncedAt?: number;
@@ -94,6 +98,7 @@ export type FeaturePage =
   | 'Health'
   | 'Workouts'
   | 'Settings'
+  | 'User details'
   | 'Reminders'
   | 'Cycle'
   | 'Safety'
@@ -123,6 +128,7 @@ export default function DeviceFeatures({
   syncedBands,
   connectedAddress,
   onOpenDevices,
+  onOpenPage,
   onBandNameSaved,
   sharedHistory,
   sharedSyncedAt,
@@ -159,6 +165,8 @@ export default function DeviceFeatures({
   const hasSharedSync = sharedHistory !== undefined;
   const [selectedTab, setTab] = useState<FeaturePage>('Health');
   const tab = page ?? selectedTab;
+  const isMaleProfile =
+    (accountProfile?.male ?? savedSettings?.profile?.male) === true;
   const [caps, setCaps] = useState<Capabilities>({});
   const [capError, setCapError] = useState('');
   useEffect(() => {
@@ -185,6 +193,7 @@ export default function DeviceFeatures({
   const [metricErrors, setMetricErrors] = useState<Record<string, string>>({});
   const [measuring, setMeasuring] = useState('');
   const [progress, setProgress] = useState(0);
+  const [bodyContact, setBodyContact] = useState<boolean>();
   const [auto, setAuto] = useState<DeviceRecord[]>();
   const [customAuto, setCustomAuto] = useState<DeviceRecord | undefined>(
     savedSettings?.customAuto,
@@ -200,13 +209,7 @@ export default function DeviceFeatures({
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const displayBandName =
-    bandName ||
-    (currentBandName && currentBandName !== 'Fitness Band'
-      ? currentBandName
-      : undefined) ||
-    currentBandName ||
-    'Fitness Band';
+  const displayBandName = bandDisplayName(bandName ?? currentBandName);
   const [inlineStatus, setInlineStatus] = useState<{
     action: string;
     message: string;
@@ -293,6 +296,8 @@ export default function DeviceFeatures({
   const allowed = (key: string) => connected && caps[key] === true;
   const locked = !connected || disabled;
   const workouts = useWorkouts({
+    visible: tab === 'Workouts',
+    bandKey: settingsKey ?? connectedAddress,
     connected,
     disabled,
     caps,
@@ -304,6 +309,8 @@ export default function DeviceFeatures({
     supported: caps.ecg === true,
     blocked: disabled || !!measuring || workouts.active,
     run,
+    onRecorded: record =>
+      persistReadings(previous => ({ ...previous, ecg: record })),
   });
   const cancelCurrent = useRef<() => Promise<void>>(async () => {});
   cancelCurrent.current = ecg.active ? ecg.cancel : cancel;
@@ -390,9 +397,16 @@ export default function DeviceFeatures({
           kind: string;
           progress: number;
           data: DeviceRecord;
+          contact?: boolean;
         };
         if (event.type === 'featureProgress' && connected)
           setProgress(event.progress);
+        if (
+          event.type === 'featureContact' &&
+          connected &&
+          event.kind === 'bodyComposition'
+        )
+          setBodyContact(event.contact);
         if (event.type !== 'deviceFeature' || !connected) return;
         if (event.kind === 'location') setLocation(event.data);
         if (event.kind === 'sos')
@@ -544,6 +558,7 @@ export default function DeviceFeatures({
     return run(async () => {
       setMeasuring(kind);
       setProgress(0);
+      setBodyContact(undefined);
       setResults(previous => {
         const next = {
           ...previous,
@@ -604,17 +619,19 @@ export default function DeviceFeatures({
   const resultRows = (rows: ReturnType<typeof readings>, title: string) =>
     rows.map(row =>
       rows.length === 1 && row.label === title ? (
-        <Text key={row.label} style={s.value}>
-          {row.value}
-        </Text>
+        <FluidValue key={row.label} style={s.value} value={row.value} />
       ) : (
         <View key={row.label} style={s.row}>
           <Text style={s.muted}>{row.label}</Text>
-          <Text style={s.value}>{row.value}</Text>
+          <FluidValue style={s.value} value={row.value} />
         </View>
       ),
     );
   const loadedPages = useRef(new Set<string>());
+  useEffect(() => {
+    loadedPages.current.delete('Cycle');
+    if (isMaleProfile) setCycle(undefined);
+  }, [isMaleProfile]);
   const sharedDevice = useRef(settingsKey);
   useEffect(() => {
     if (!sharedHistory) return;
@@ -707,7 +724,7 @@ export default function DeviceFeatures({
           return;
         }
         if (scope === 'page' && tab === 'Cycle') {
-          if (available.women === true) {
+          if (available.women === true && !isMaleProfile) {
             const value = await api.deviceCommand('readWomen', {});
             if (session === epoch.current)
               setCycle((value as DeviceRecord) ?? {});
@@ -738,7 +755,8 @@ export default function DeviceFeatures({
               (value: unknown) => setCycle((value as DeviceRecord) ?? {}),
             ],
           ] as const) {
-            if (available[cap] !== true) continue;
+            if (available[cap] !== true || (cap === 'women' && isMaleProfile))
+              continue;
             const value = await api.deviceCommand(action, {});
             if (session !== epoch.current) return;
             receive(value);
@@ -880,6 +898,8 @@ export default function DeviceFeatures({
             break;
           setChecking(item.title);
           setMeasuring(item.key);
+          setProgress(0);
+          setBodyContact(undefined);
           try {
             const value = await api.deviceCommand('measure', {
               kind: item.key,
@@ -929,6 +949,7 @@ export default function DeviceFeatures({
   }, [onRefreshReady, refreshStored]);
   useEffect(() => {
     if (
+      (tab === 'Cycle' && isMaleProfile) ||
       !connected ||
       !Object.keys(caps).length ||
       ![
@@ -938,13 +959,15 @@ export default function DeviceFeatures({
         'Safety',
         'Workouts',
         'Heart monitoring',
+        'Cycle',
+        'Reminders',
       ].includes(tab) ||
       loadedPages.current.has(tab)
     )
       return;
     loadedPages.current.add(tab);
     refreshStored('page', true).catch(() => {});
-  }, [connected, caps, tab, refreshStored]);
+  }, [connected, caps, tab, refreshStored, isMaleProfile]);
 
   // Stay mounted across pages so in-flight operations and received records survive navigation.
   if (
@@ -969,8 +992,17 @@ export default function DeviceFeatures({
         </View>
         {item.key === 'hrv' && (
           <Text style={s.caption}>
-            Variation between heartbeats, measured in milliseconds.
+            Your band's heart-rate variability value. Its measurement unit is
+            not specified by this SDK.
           </Text>
+        )}
+        {item.key === 'bodyComposition' && (
+          <BodyCompositionGuide
+            colors={colors}
+            active={measuring === item.key}
+            contact={bodyContact}
+            progress={progress}
+          />
         )}
         {reading ? (
           <>
@@ -1345,7 +1377,9 @@ export default function DeviceFeatures({
                           <View key={item.bandAddress} style={s.row}>
                             <View style={s.renameRowCopy}>
                               <Text style={s.value} numberOfLines={1}>
-                                {item.bandName || 'Fitness Band'}
+                                {item.bandAddress === settingsKey
+                                  ? displayBandName
+                                  : bandDisplayName(item.bandName)}
                               </Text>
                               <Text style={s.caption}>{item.bandAddress}</Text>
                             </View>
@@ -1370,9 +1404,7 @@ export default function DeviceFeatures({
                       }}
                       style={s.button}
                     >
-                      <Text style={s.buttonText}>
-                        Manage & switch devices
-                      </Text>
+                      <Text style={s.buttonText}>Manage & switch devices</Text>
                     </Pressable>
                   )}
                   <Pressable
@@ -1461,51 +1493,23 @@ export default function DeviceFeatures({
               </View>
             </Modal>
           )}
-          <View style={s.card}>
-            <Text style={s.title}>Profile & goals</Text>
-            <Text style={s.muted}>
-              Your height, weight, age, and sex are used by the band for
-              activity estimates. Save your own details to update the band.
-            </Text>
-            <Profile
-              key={settingsKey || 'profile'}
-              item={
-                savedSettings?.profile ??
-                (accountProfile as DeviceRecord | undefined) ??
-                {}
-              }
-              colors={colors}
-              disabled={connected ? locked : !onProfileSaved}
-              save={async options => {
-                const profilePayload: UserProfile = {
-                  height: Number(options.height),
-                  weight: Number(options.weight),
-                  age: Number(options.age),
-                  male: Boolean(options.male),
-                  steps: Number(options.steps),
-                  sleep: Number(options.sleep),
-                };
-                if (!connected) {
-                  await onProfileSaved?.(profilePayload);
-                  onGoalsSaved?.({
-                    steps: Number(options.steps),
-                    sleep: Number(options.sleep),
-                  });
-                  showSaved('profile', options);
-                  return;
-                }
-                await command('profile', options, () => {
-                  onGoalsSaved?.({
-                    steps: Number(options.steps),
-                    sleep: Number(options.sleep),
-                  });
-                  Promise.resolve(onProfileSaved?.(profilePayload)).catch(
-                    () => {},
-                  );
-                });
-              }}
-            />
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="User details"
+            testID="settings-user-details-row"
+            onPress={() =>
+              onOpenPage ? onOpenPage('User details') : setTab('User details')
+            }
+            style={[s.card, s.renameRowCard]}
+          >
+            <View style={s.renameRowCopy}>
+              <Text style={s.title}>User details</Text>
+              <Text style={s.muted}>
+                Height, weight, age, sex, and daily goals
+              </Text>
+            </View>
+            <Text style={s.renameChevron}>›</Text>
+          </Pressable>
           {(allowed('autoMonitoring') || (!connected && !!auto?.length)) && (
             <View style={s.card}>
               <Text style={s.title}>Automatic monitoring</Text>
@@ -1730,6 +1734,9 @@ export default function DeviceFeatures({
             <Text style={s.muted}>
               Add your steps, saved pulse and sleep to your phone’s home screen.
             </Text>
+            <Text style={s.caption}>
+              ECG recording is available on supported bands.
+            </Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Add home screen widget"
@@ -1753,6 +1760,62 @@ export default function DeviceFeatures({
             >
               <Text style={s.buttonText}>Add home screen widget</Text>
             </Pressable>
+          </View>
+        </>
+      )}
+
+      {tab === 'User details' && (
+        <>
+          {!page && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to Settings"
+              onPress={() => setTab('Settings')}
+              style={s.button}
+            >
+              <Text style={s.buttonText}>‹ Settings</Text>
+            </Pressable>
+          )}
+          <View style={s.card}>
+            <Text style={s.title}>User details</Text>
+            <Text style={s.muted}>
+              Your height, weight, age, and sex are used by the band for
+              activity estimates. Save your own details to update the band.
+            </Text>
+            <Profile
+              key={settingsKey || 'profile'}
+              item={{ ...savedSettings?.profile, ...accountProfile }}
+              colors={colors}
+              disabled={connected ? locked : !onProfileSaved}
+              save={async options => {
+                const profilePayload: UserProfile = {
+                  height: Number(options.height),
+                  weight: Number(options.weight),
+                  age: Number(options.age),
+                  male: Boolean(options.male),
+                  steps: Number(options.steps),
+                  sleep: Number(options.sleep),
+                };
+                if (!connected) {
+                  await onProfileSaved?.(profilePayload);
+                  onGoalsSaved?.({
+                    steps: Number(options.steps),
+                    sleep: Number(options.sleep),
+                  });
+                  showSaved('profile', options);
+                  return;
+                }
+                await command('profile', options, () => {
+                  onGoalsSaved?.({
+                    steps: Number(options.steps),
+                    sleep: Number(options.sleep),
+                  });
+                  Promise.resolve(onProfileSaved?.(profilePayload)).catch(
+                    () => {},
+                  );
+                });
+              }}
+            />
           </View>
         </>
       )}
@@ -1797,7 +1860,7 @@ export default function DeviceFeatures({
         </View>
       )}
 
-      {tab === 'Cycle' && (
+      {tab === 'Cycle' && !isMaleProfile && (
         <CycleCalendar
           item={cycle}
           colors={colors}
@@ -1973,10 +2036,8 @@ export default function DeviceFeatures({
                   {button(
                     'Remove contact',
                     () =>
-                      command(
-                        'deleteContact',
-                        { id: item.contactID },
-                        value => setContacts(asRecords(value)),
+                      command('deleteContact', { id: item.contactID }, value =>
+                        setContacts(asRecords(value)),
                       ),
                     allowed('contacts'),
                   )}

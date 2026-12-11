@@ -32,7 +32,7 @@ Protocols 3/5 use the bundled origin transfer, avoiding competing duplicate read
 
 Manual records are included only when `isSupportReadDeviceManual` is true. The SDK declares pulse, BP, oxygen, temperature, HRV, glucose, stress and blood-component manual callbacks, plus other vendor record types. Records retain their native type and timestamp; normalized values feed existing metric tiles where available. A declared callback does not establish that this firmware records that metric or has any samples.
 
-ECG waveforms, body-composition history and workout-specific archives keep their existing dedicated flows. They are not inferred from general origin support. No backend health upload exists in the workspace, so none was added. Attendance and gateway collection are outside this change.
+ECG waveforms, body-composition history and workout-specific archives keep their dedicated flows. They are not inferred from general origin support. The subsequent capability-aware wellness change adds authenticated normalized uploads to the sibling Express/Mongoose backend; see [WELLNESS_ENGINE.md](WELLNESS_ENGINE.md) for its protocol, durable outbox and sensor limits. Attendance and gateway collection remain outside this change.
 
 ## Sync ownership, storage and checkpoints
 

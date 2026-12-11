@@ -8,6 +8,7 @@ import {
   type SleepRecord,
 } from './sleep';
 import type { Palette } from './theme';
+import { FluidNumber } from './FluidMotion';
 
 export default function HealthRestOverview({
   colors,
@@ -78,7 +79,7 @@ export default function HealthRestOverview({
               numberOfLines={1}
               adjustsFontSizeToFit
             >
-              {bpm ?? '—'}
+              <FluidNumber value={bpm} />
               <Text style={[s.unit, { color: colors.caption }]}> bpm</Text>
             </Text>
             <Text

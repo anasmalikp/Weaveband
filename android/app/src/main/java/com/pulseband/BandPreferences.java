@@ -61,7 +61,7 @@ final class BandPreferences {
     return decrypt(stored);
   }
 
-  private JSONObject decrypt(String stored) throws Exception {
+  JSONObject decrypt(String stored) throws Exception {
     String[] parts = stored.split("\\.", 2);
     if (parts.length != 2) throw new Exception("Invalid saved data");
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -74,7 +74,7 @@ final class BandPreferences {
             cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8));
   }
 
-  private String encrypt(JSONObject data) throws Exception {
+  String encrypt(JSONObject data) throws Exception {
     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
     cipher.init(Cipher.ENCRYPT_MODE, key());
     byte[] encrypted = cipher.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
@@ -94,6 +94,26 @@ final class BandPreferences {
     return decrypt(stored).toString();
   }
 
+  private String wellnessScoreKey(String owner, String device) throws Exception {
+    if (owner == null || owner.isEmpty() || device == null || device.isEmpty()) throw new Exception("Missing score identity");
+    byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest((owner + "\n" + device).getBytes(StandardCharsets.UTF_8));
+    StringBuilder key = new StringBuilder("wellness_scores_");
+    for (byte part : digest) key.append(String.format(Locale.US, "%02x", part & 255));
+    return key.toString();
+  }
+
+  String getWellnessScores(String owner, String device) throws Exception {
+    String stored = preferences.getString(wellnessScoreKey(owner, device), null);
+    return stored == null ? null : decrypt(stored).toString();
+  }
+
+  void saveWellnessScores(String owner, String device, String json) throws Exception {
+    if (json == null || json.length() > 128000) throw new Exception("Invalid score response size");
+    JSONObject envelope = new JSONObject().put("version", 1).put("owner", owner).put("device", device)
+        .put("savedAt", System.currentTimeMillis()).put("result", new JSONObject(json));
+    if (!preferences.edit().putString(wellnessScoreKey(owner, device), encrypt(envelope)).commit()) throw new Exception("Score cache could not be saved");
+  }
+
   void writeAccount(String json) throws Exception {
     SharedPreferences.Editor editor = preferences.edit();
     if (json == null || json.trim().isEmpty()) {
@@ -108,6 +128,24 @@ final class BandPreferences {
     return preferences.getBoolean("call_alerts", false);
   }
 
+  String backgroundWorkout() {
+    if (!String.valueOf(address()).equals(preferences.getString("backgroundWorkoutAddress", ""))
+        || System.currentTimeMillis() >= preferences.getLong("backgroundWorkoutUntil", 0)) return null;
+    return preferences.getString("backgroundWorkoutSport", null);
+  }
+
+  long backgroundWorkoutUntil() { return preferences.getLong("backgroundWorkoutUntil", 0); }
+
+  void saveBackgroundWorkout(String sport) {
+    if (sport == null) {
+      preferences.edit().remove("backgroundWorkoutAddress").remove("backgroundWorkoutSport").remove("backgroundWorkoutUntil").apply();
+    } else {
+      preferences.edit().putString("backgroundWorkoutAddress", address())
+          .putString("backgroundWorkoutSport", sport)
+          .putLong("backgroundWorkoutUntil", System.currentTimeMillis() + 24L * 60 * 60 * 1000).apply();
+    }
+  }
+
   void setCallAlerts(boolean enabled) throws Exception {
     if (!preferences.edit().putBoolean("call_alerts", enabled).commit())
       throw new Exception("Storage failed");
@@ -120,7 +158,8 @@ final class BandPreferences {
 
   void saveStepValidationTests(String mac, String json) throws Exception {
     JSONArray tests = new JSONArray(json);
-    if (tests.length() > 20 || json.length() > 100000) throw new Exception("Too many step-test records");
+    if (tests.length() > 20 || json.length() > 100000)
+      throw new Exception("Too many step-test records");
     for (int i = 0; i < tests.length(); i++) {
       JSONObject test = tests.getJSONObject(i);
       if (!mac.equals(test.getJSONObject("start").getString("address"))
@@ -145,6 +184,36 @@ final class BandPreferences {
   JSONObject widgetProfile(String mac) throws Exception {
     JSONObject settings = record(mac).optJSONObject("settings");
     return settings == null ? null : settings.optJSONObject("profile");
+  }
+
+  String widgetName(String mac) throws Exception {
+    JSONObject settings = record(mac).optJSONObject("settings");
+    String name = settings == null ? "" : settings.optString("bandName", "");
+    return name.trim().isEmpty() ? "Band" : name;
+  }
+
+  String savedBandName(String mac) {
+    try {
+      JSONObject settings = record(mac).optJSONObject("settings");
+      String name = settings == null ? "" : settings.optString("bandName", "");
+      if (!name.trim().isEmpty()) return name;
+    } catch (Exception ignored) {}
+    return "";
+  }
+
+  JSONObject widgetActivity(String mac) throws Exception {
+    String stored = preferences.getString("widget_activity_" + mac, null);
+    return stored == null ? null : decrypt(stored);
+  }
+
+  void saveWidgetActivity(String mac, JSONObject activity) throws Exception {
+    if (!mac.equals(address())) throw new Exception("Band changed");
+    double steps = activity.optDouble("steps", -1), distance = activity.optDouble("distance", -1), calories = activity.optDouble("calories", -1);
+    if (!Double.isFinite(steps) || steps < 0 || steps != Math.floor(steps)
+        || !Double.isFinite(distance) || distance < 0 || !Double.isFinite(calories) || calories < 0)
+      throw new Exception("Invalid activity");
+    if (!preferences.edit().putString("widget_activity_" + mac, encrypt(activity)).commit())
+      throw new Exception("Could not save widget reading");
   }
 
   void saveHealthCache(String mac, JSONObject snapshot) throws Exception {

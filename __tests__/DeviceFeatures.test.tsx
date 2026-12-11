@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AccessibilityInfo,
   DeviceEventEmitter,
   NativeModules,
   Text,
@@ -88,6 +89,9 @@ async function press(label: string) {
   });
 }
 beforeEach(async () => {
+  jest
+    .spyOn(AccessibilityInfo, 'isReduceMotionEnabled')
+    .mockResolvedValue(true);
   jest.clearAllMocks();
   errors.length = 0;
   mockAPI.getFeatures.mockResolvedValue({
@@ -263,7 +267,7 @@ test('shows a returned reading and clears it after disconnect', async () => {
   expect(text()).not.toContain('98 %');
 });
 
-test('temperature and HRV checks send their own commands and show real units', async () => {
+test('temperature and HRV checks use their own commands without inventing HRV units', async () => {
   mockAPI.getFeatures.mockResolvedValue({
     temperatureMeasure: true,
     hrvMeasure: true,
@@ -287,7 +291,8 @@ test('temperature and HRV checks send their own commands and show real units', a
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('measure', {
     kind: 'hrv',
   });
-  expect(text()).toContain('48 ms');
+  expect(text()).toContain('Band HRV 48');
+  expect(text()).not.toContain('48 ms');
 });
 
 test('history-only firmware shows saved temperature and HRV without measurement buttons', async () => {
@@ -309,7 +314,7 @@ test('history-only firmware shows saved temperature and HRV without measurement 
   await act(async () => screen.update(<Harness connected={false} />));
   await act(async () => screen.update(<Harness connected />));
   expect(text()).toContain('36.5 °C');
-  expect(text()).toContain('42 ms');
+  expect(text()).toContain('Band HRV 42');
   expect(text()).toContain('Recorded');
   expect(text()).not.toContain('Measure temperature');
   expect(text()).not.toContain('Measure HRV');
@@ -442,6 +447,8 @@ test('a failed read after a confirmed save reports the partial outcome', async (
 });
 test('selects profile wheels and saves sleep hours and minutes as band minutes', async () => {
   await press('Settings');
+  expect(text()).not.toContain('Height (cm)');
+  await press('User details');
   const open = async (label: string) => {
     await act(async () => {
       screen.root
@@ -502,6 +509,80 @@ test('selects profile wheels and saves sleep hours and minutes as band minutes',
   expect(text()).not.toContain('Goals updated');
 });
 
+test('cycle UI and band reads are hidden for male profiles and restored for female profiles', async () => {
+  mockAPI.getFeatures.mockResolvedValue({ women: true });
+  const render = (male: boolean) => (
+    <DeviceFeatures
+      connected
+      disabled={false}
+      colors={lightColors}
+      page="Cycle"
+      accountProfile={{ male }}
+      onRefreshReady={registerRefresh}
+      run={async (action: () => Promise<void>) => action()}
+    />
+  );
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(render(true));
+  });
+  await pullFeatures();
+  expect(
+    screen.root.findAllByProps({ testID: 'cycle-calendar-card' }),
+  ).toHaveLength(0);
+  expect(
+    mockAPI.deviceCommand.mock.calls.some(call => call[0] === 'readWomen'),
+  ).toBe(false);
+  await act(async () => screen.update(render(false)));
+  expect(
+    screen.root.findAllByProps({ testID: 'cycle-calendar-card' }).length,
+  ).toBeGreaterThan(0);
+  expect(mockAPI.deviceCommand).toHaveBeenCalledWith('readWomen', {});
+});
+
+test('body composition guides second-button contact and reports actual contact loss', async () => {
+  mockAPI.getFeatures.mockResolvedValue({ bodyComposition: true });
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<Harness />);
+  });
+  expect(text()).toContain('Touch the second button');
+  let resolve!: (value: unknown) => void;
+  mockAPI.deviceCommand.mockImplementationOnce(
+    () =>
+      new Promise(done => {
+        resolve = done;
+      }),
+  );
+  await act(async () => {
+    control('Measure body composition').props.onPress();
+  });
+  await act(async () => {
+    DeviceEventEmitter.emit('BandEvent', {
+      type: 'featureContact',
+      kind: 'bodyComposition',
+      contact: false,
+    });
+    DeviceEventEmitter.emit('BandEvent', {
+      type: 'featureProgress',
+      kind: 'bodyComposition',
+      progress: 37,
+    });
+  });
+  expect(text()).toContain('Restore contact with the second button');
+  expect(
+    screen.root.findAll(
+      node =>
+        node.props.accessibilityLabel ===
+          'Body composition measurement progress' &&
+        node.props.accessibilityValue?.now === 37,
+    ).length,
+  ).toBeGreaterThan(0);
+  await press('Stop body composition measurement');
+  expect(mockAPI.cancelDeviceMeasurement).toHaveBeenCalled();
+  await act(async () => resolve(null));
+});
+
 test('has dedicated workout screens and keeps an active session across navigation', async () => {
   expect(text()).not.toContain('Refresh device features');
   await press('Workouts');
@@ -529,7 +610,9 @@ test('has dedicated workout screens and keeps an active session across navigatio
   );
   expect(text()).toContain('1.50');
   expect(text()).toContain('12.5');
-  expect(text()).toContain('5:30');
+  expect(text()).toContain('10.9');
+  expect(text()).toContain('km/h');
+  expect(text()).not.toContain('min/km');
   await press('Settings');
   await press('Workouts');
   expect(text()).toContain('IN PROGRESS');
@@ -666,7 +749,7 @@ test('measures temperature, HRV, and blood pressure when supported', async () =>
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('measure', {
     kind: 'hrv',
   });
-  expect(text()).toContain('48 ms');
+  expect(text()).toContain('Band HRV 48');
 
   await press('Measure blood pressure');
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('measure', {
@@ -1039,18 +1122,26 @@ test('renaming opens modal from settings and shows success after confirmation', 
     action === 'renameBand' ? { bandName: options.name } : null,
   );
   await press('Settings');
-  await press('Band name: Fitness Band');
+  await press('Band name: Band');
   const input = screen.root.findByProps({
     accessibilityLabel: 'New band name',
   });
-  await act(async () => input.props.onChangeText('My Band'));
+  await act(async () => input.props.onChangeText('vanta'));
   expect(
     mockAPI.deviceCommand.mock.calls.some(call => call[0] === 'renameBand'),
   ).toBe(false);
   await press('Rename band');
   expect(mockAPI.deviceCommand).toHaveBeenCalledWith('renameBand', {
-    name: 'My Band',
+    name: 'vanta',
   });
-  expect(text()).toContain('My Band');
+  expect(text()).toContain('vanta');
+  expect(text()).not.toContain('Vanta');
   expect(text()).toContain('Band renamed');
+});
+
+test('Settings keeps User details and has no experimental Labs entry', async () => {
+  await press('Settings');
+  expect(text()).toContain('User details');
+  expect(text()).not.toContain('Labs');
+  expect(text()).not.toContain('Wear detection');
 });

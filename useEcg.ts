@@ -2,17 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { NativeEventEmitter, NativeModules } from 'react-native';
 import { ecgData, emptyEcgState, type EcgState } from './ecg';
 import type { DeviceAPI } from './health';
+import type { DeviceRecord } from './health';
 
 export function useEcg({
   connected,
   supported,
   blocked,
   run,
+  onRecorded,
 }: {
   connected: boolean;
   supported: boolean;
   blocked: boolean;
   run: (action: () => Promise<void>) => Promise<void>;
+  onRecorded?: (record: DeviceRecord) => void;
 }) {
   const api: DeviceAPI = NativeModules.Band;
   const [state, setState] = useState<EcgState>(emptyEcgState);
@@ -99,6 +102,7 @@ export function useEcg({
           elapsedSeconds:
             data.durationSeconds ?? (Date.now() - started.current) / 1000,
         });
+        onRecorded?.(result as DeviceRecord);
       } catch (error) {
         if (activeId.current !== id || cancelling.current) return;
         const code = (error as { code?: string })?.code;
@@ -118,7 +122,7 @@ export function useEcg({
         }
       }
     });
-  }, [api, connected, supported, blocked, run, update]);
+  }, [api, connected, supported, blocked, run, update, onRecorded]);
 
   const cancel = useCallback(async () => {
     if (cancelling.current) return;

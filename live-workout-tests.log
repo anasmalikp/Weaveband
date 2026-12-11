@@ -1,0 +1,37 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand __tests__/useWorkouts.test.tsx __tests__/workouts.test.ts __tests__/DeviceFeatures.test.tsx
+
+jest-haste-map: Haste module naming collision: WeaveBand
+  The following files share their name; please adjust your hasteImpl:
+    * <rootDir>\package.json
+    * <rootDir>\.tooling\wellness-baseline\package.json
+
+FAIL __tests__/DeviceFeatures.test.tsx (5.817 s)
+  ● has dedicated workout screens and keeps an active session across navigation
+
+    expect(received).toContain(expected) // indexOf
+
+    Expected substring: "5:30"
+    Received string:    "Explore your band Health Workouts Settings Safety All workouts OUTDOOR  ·  IN PROGRESS Outdoor walk Find your everyday rhythm. 00:02:05 Elapsed time Pause workout Finish workout Distance 1.50 km Speed 10.9 km/h Heart rate 126 bpm Energy 12.5 kcal Heart-rate trend Your trend appears as the band sends heart-rate readings. Before you begin Wear the band snugly. Choose a comfortable route and build your rhythm. Live readings come from your band. Pull down to update saved records. Missing values appear as —. Recent sessions Saved sessions sync after your active workout ends. Your completed workouts will appear here after the band saves them."
+
+      611 |   expect(text()).toContain('1.50');
+      612 |   expect(text()).toContain('12.5');
+    > 613 |   expect(text()).toContain('5:30');
+          |                  ^
+      614 |   await press('Settings');
+      615 |   await press('Workouts');
+      616 |   expect(text()).toContain('IN PROGRESS');
+
+      at Object.toContain (__tests__/DeviceFeatures.test.tsx:613:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+PASS __tests__/useWorkouts.test.tsx
+PASS __tests__/workouts.test.ts
+
+Test Suites: 1 failed, 2 passed, 3 total
+Tests:       1 failed, 42 passed, 43 total
+Snapshots:   0 total
+Time:        6.418 s
+Ran all test suites matching /__tests__\\useWorkouts.test.tsx|__tests__\\workouts.test.ts|__tests__\\DeviceFeatures.test.tsx/i.

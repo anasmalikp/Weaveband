@@ -12,16 +12,18 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.IntConsumer;
 
-/** User-started ECG only. Bounded in-memory signal previews, never stored or logged. */
+/** User-started ECG. Bounded previews and an explicit full ADC archive; no guessed voltage gain. */
 final class EcgRecording implements IECGDetectListener {
   private static final int MAX_SAMPLES = 30000;
   private final VPOperateManager sdk;
   private final Handler handler;
-  private final BandModule.FeatureRequest request;
+  private final BandConnectionManager.FeatureRequest request;
   private final BiConsumer<String, WritableMap> emit;
   private final BiConsumer<WritableMap, String> complete;
   private final List<Integer> samples = new ArrayList<>();
   private final long started = SystemClock.elapsedRealtime();
+  private final long startedAt = System.currentTimeMillis();
+  private WritableMap vendorClassification;
   private long lastPacket;
   private int frequency, drawFrequency, heartRate, hrv, progress, validSamples;
   private String state = "contact";
@@ -31,7 +33,7 @@ final class EcgRecording implements IECGDetectListener {
   EcgRecording(
       VPOperateManager sdk,
       Handler handler,
-      BandModule.FeatureRequest request,
+      BandConnectionManager.FeatureRequest request,
       BiConsumer<String, WritableMap> emit,
       BiConsumer<WritableMap, String> complete) {
     this.sdk = sdk;
@@ -172,6 +174,13 @@ final class EcgRecording implements IECGDetectListener {
             return;
           }
           contactConfirmed = true;
+          vendorClassification = Arguments.createMap();
+          vendorClassification.putInt("type", result.getType());
+          vendorClassification.putInt("state", result.getState());
+          WritableArray codes = Arguments.createArray();
+          if (result.getDiseaseResult() != null)
+            for (int code : result.getDiseaseResult()) codes.pushInt(code);
+          vendorClassification.putArray("uninterpretedCodes", codes);
           if (result.getHeartRate() > 0 && result.getHeartRate() < 255)
             heartRate = result.getHeartRate();
           if (result.getHrv() > 0 && result.getHrv() < 255) hrv = result.getHrv();
@@ -217,7 +226,17 @@ final class EcgRecording implements IECGDetectListener {
       error =
           "No ECG signal with confirmed contact was received. Check the electrodes and try again.";
     WritableMap value = summary();
-    value.putDouble("recordedAt", System.currentTimeMillis());
+    value.putDouble("recordedAt", startedAt);
+    RecordedTime.epoch(value, startedAt, "phone-receipt");
+    WritableArray archive = Arguments.createArray();
+    for (int sample : samples) {
+      if (sample == Integer.MAX_VALUE) archive.pushNull();
+      else archive.pushInt(sample);
+    }
+    value.putArray("rawAdc", archive);
+    value.putString("amplitudeUnit", "adc");
+    value.putBoolean("microvoltGainVerified", false);
+    if (vendorClassification != null) value.putMap("vendorClassification", vendorClassification);
     value.putArray("samples", waveform(samples));
     complete.accept(error == null ? value : null, error);
   }

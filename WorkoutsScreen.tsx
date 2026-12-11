@@ -10,6 +10,7 @@ import {
 import type { Palette } from './theme';
 import { recordTime, type DeviceRecord } from './health';
 import WorkoutMotion from './WorkoutMotion';
+import WorkoutRoute from './WorkoutRoute';
 import { FitnessTile, cardBackground, tilePalette } from './UiGraphics';
 import {
   activities,
@@ -137,7 +138,7 @@ export default function WorkoutsScreen({
     const all = workoutMetrics(record, live);
     const focus = key
       ? activityFor(key).focus
-      : ['distance', 'energy', 'heart', 'pace'];
+      : ['distance', 'energy', 'heart', 'speed'];
     const shown = focus
       .map(name => all.find(metric => metric.key === name)!)
       .filter(Boolean);
@@ -191,6 +192,12 @@ export default function WorkoutsScreen({
           <Text style={s.caption}>Recorded duration</Text>
         </View>
         {metricGrid(c.record, false, key)}
+        <WorkoutRoute
+          key={`${String(c.record.date)}:${String(c.record.crc)}`}
+          record={c.record}
+          supported={c.gpsSupported}
+          colors={colors}
+        />
         <View style={s.card}>
           <Text style={s.smallTitle}>Session details</Text>
           <Text style={s.body}>Started · {recordTime(c.record)}</Text>
@@ -213,6 +220,13 @@ export default function WorkoutsScreen({
         <Text style={s.title}>Find your next move.</Text>
         <Text style={s.body}>
           Choose an activity. Your band takes it from there.
+        </Text>
+        <Text style={s.caption}>
+          {c.gpsSupported === true
+            ? 'GPS routes supported · Recorded coordinates sync with saved workouts.'
+            : c.gpsSupported === false
+            ? 'GPS routes unavailable on this band. Workouts still sync normally.'
+            : 'GPS support unconfirmed · Sync saved workouts to check your band.'}
         </Text>
         {c.active && c.session && (
           <View style={s.activeCard}>
@@ -363,11 +377,13 @@ export default function WorkoutsScreen({
         )}
       </View>
       {metricGrid(session?.data ?? {}, true, activity.key)}
-      {activity.outdoor && typeof session?.data.gpsSignal === 'string' && (
-        <Text style={s.caption}>
-          GPS · {String(session.data.gpsSignal).toLowerCase()}
-        </Text>
-      )}
+      {activity.outdoor &&
+        c.gpsSupported === true &&
+        typeof session?.data.gpsSignal === 'string' && (
+          <Text style={s.caption}>
+            GPS · {String(session.data.gpsSignal).toLowerCase()}
+          </Text>
+        )}
       <View style={s.card}>
         <Text style={s.smallTitle}>Heart-rate trend</Text>
         {samples.length > 1 ? (

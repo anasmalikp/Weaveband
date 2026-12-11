@@ -1,6 +1,7 @@
 /* eslint @react-native/no-deep-imports: "off" */
 import React from 'react';
 import {
+  AccessibilityInfo,
   DeviceEventEmitter,
   NativeModules,
   PermissionsAndroid,
@@ -66,6 +67,246 @@ NativeModules.Band = {
 };
 const App = require('../App').default;
 let screen: Renderer.ReactTestRenderer;
+
+test('native connection ownership prevents a second JavaScript reconnect loop', async () => {
+  NativeModules.Band.nativeReconnectManaged = true;
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    autoReconnect: true,
+    connected: false,
+    settings: {},
+  });
+  try {
+    await act(async () => {
+      screen.unmount();
+      screen = Renderer.create(<App />);
+    });
+    expect(NativeModules.Band.reconnectRememberedBand).not.toHaveBeenCalled();
+    await emit({ type: 'state', state: 'disconnected' });
+    expect(NativeModules.Band.reconnectRememberedBand).not.toHaveBeenCalled();
+  } finally {
+    delete NativeModules.Band.nativeReconnectManaged;
+  }
+});
+
+test('a background connection event does not start a history sync', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'background';
+  NativeModules.Band.readActivity.mockClear();
+  try {
+    await emit({ type: 'state', state: 'connected' });
+    expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
+  } finally {
+    AppState.currentState = previousState;
+  }
+});
+
+test('restores cached backend scores before the network responds and then saves the fresh scores', async () => {
+  const cloud = require('../cloudSync');
+  const device = 'AA:BB:CC:DD:EE:FF';
+  const owner = cloud.wellnessStorageOwner('http://localhost:4000', '1');
+  const cached = {
+    algorithmVersion: '1',
+    day: '2026-12-11',
+    interpretation: 'Wellness estimate',
+    readiness: {
+      score: 72,
+      status: 'ready',
+      activeComponents: [],
+      missingData: [],
+      missingSensors: [],
+    },
+    sleep: { score: 81, status: 'ready' },
+    stress: { score: 25, status: 'ready' },
+    skinTemperature: null,
+    spo2: null,
+    bloodPressure: null,
+  };
+  let resolve!: (value: unknown) => void;
+  jest.spyOn(cloud, 'fetchWellness').mockImplementation(
+    () =>
+      new Promise(done => {
+        resolve = done;
+      }),
+  );
+  NativeModules.Band.getWellnessScores = jest.fn(async () =>
+    JSON.stringify({
+      version: 1,
+      owner,
+      device,
+      savedAt: Date.now(),
+      result: cached,
+    }),
+  );
+  NativeModules.Band.saveWellnessScores = jest.fn(async () => {});
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: device,
+    autoReconnect: false,
+    connected: false,
+    settings: {},
+  });
+  try {
+    await act(async () => {
+      screen.unmount();
+      screen = Renderer.create(<App />);
+    });
+    const scores = () =>
+      screen.root.findByType(require('../WellnessCard').default);
+    expect(scores().props.result.readiness.score).toBe(72);
+    expect(scores().props.cached).toBe(true);
+    const updated = {
+      ...cached,
+      readiness: { ...cached.readiness, score: 85 },
+    };
+    await act(async () => resolve(updated));
+    expect(scores().props.result.readiness.score).toBe(85);
+    expect(scores().props.cached).toBe(false);
+    expect(NativeModules.Band.saveWellnessScores).toHaveBeenCalledWith(
+      owner,
+      device,
+      JSON.stringify(updated),
+    );
+  } finally {
+    delete NativeModules.Band.getWellnessScores;
+    delete NativeModules.Band.saveWellnessScores;
+  }
+});
+
+test('shows only the name configured in Settings and preserves its capitalization', async () => {
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    name: 'Factory name',
+    connected: false,
+    autoReconnect: false,
+    settings: { bandName: 'vanta' },
+  });
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<App />);
+  });
+  expect(text()).toContain('vanta');
+  expect(text()).not.toContain('Vanta');
+  expect(text()).not.toContain('Factory name');
+  await press('Open settings');
+  expect(
+    screen.root.findAllByProps({ accessibilityLabel: 'Band name: vanta' })
+      .length,
+  ).toBeGreaterThan(0);
+  await act(async () =>
+    screen.root
+      .findByType(require('../DeviceFeatures').default)
+      .props.onBandNameSaved('Morning band'),
+  );
+  expect(
+    screen.root.findAllByProps({
+      accessibilityLabel: 'Band name: Morning band',
+    }).length,
+  ).toBeGreaterThan(0);
+  await press('Back');
+  expect(text()).toContain('Morning band');
+  expect(text()).not.toContain('Factory name');
+});
+
+test('live steps refresh the visible count without history reads, storage writes, or cloud uploads and stop in background', async () => {
+  const previousState = AppState.currentState;
+  const listeners = new Set<(state: 'active' | 'background') => void>();
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_, listener) => {
+    listeners.add(listener);
+    return { remove: () => listeners.delete(listener) };
+  });
+  const cloud = jest
+    .spyOn(require('../cloudSync'), 'syncBandData')
+    .mockResolvedValue({});
+  AppState.currentState = 'active';
+  jest.useFakeTimers();
+  try {
+    await act(async () => {
+      screen.unmount();
+      screen = Renderer.create(<App />);
+    });
+    await emit({ type: 'state', state: 'connected' });
+    await pull();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1500);
+    });
+    cloud.mockClear();
+    NativeModules.Band.readActivity
+      .mockClear()
+      .mockResolvedValueOnce({ steps: 7777, distance: 5, calories: 250 });
+    NativeModules.Band.readBattery.mockClear();
+    NativeModules.Band.deviceCommand.mockClear();
+    NativeModules.Band.saveHealthCache.mockClear();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(13_500);
+    });
+    expect(NativeModules.Band.readActivity).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('7,777');
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1500);
+    });
+    expect(NativeModules.Band.readBattery).not.toHaveBeenCalled();
+    expect(NativeModules.Band.deviceCommand).not.toHaveBeenCalled();
+    expect(NativeModules.Band.saveHealthCache).not.toHaveBeenCalled();
+    expect(cloud).not.toHaveBeenCalled();
+    await act(async () => {
+      AppState.currentState = 'background';
+      listeners.forEach(listener => listener('background'));
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(300_000);
+    });
+    expect(NativeModules.Band.readActivity).toHaveBeenCalledTimes(1);
+  } finally {
+    AppState.currentState = previousState;
+    await act(async () => screen.unmount());
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  }
+});
+
+test('home omits menstrual cycle navigation for a male profile', async () => {
+  let male = true;
+  NativeModules.Band.getRememberedBand.mockImplementation(async () => ({
+    address: 'AA:BB:CC:DD:EE:FF',
+    connected: false,
+    autoReconnect: false,
+    settings: { profile: { male } },
+  }));
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<App />);
+  });
+  const cycleLinks = () =>
+    screen.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Open cycle' &&
+        typeof node.props.onPress === 'function',
+    );
+  expect(cycleLinks()).toHaveLength(0);
+  male = false;
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<App />);
+  });
+  expect(cycleLinks().length).toBeGreaterThan(0);
+});
+
+test('history sync releases its bounded native connection hold after a failed read', async () => {
+  NativeModules.Band.beginBackgroundTransfer = jest.fn(async () => 42);
+  NativeModules.Band.endBackgroundTransfer = jest.fn(async () => {});
+  NativeModules.Band.readActivity.mockRejectedValueOnce(
+    new Error('Read failed'),
+  );
+  try {
+    await emit({ type: 'state', state: 'connected' });
+    await pull();
+    expect(NativeModules.Band.beginBackgroundTransfer).toHaveBeenCalled();
+    expect(NativeModules.Band.endBackgroundTransfer).toHaveBeenCalledWith(42);
+  } finally {
+    delete NativeModules.Band.beginBackgroundTransfer;
+    delete NativeModules.Band.endBackgroundTransfer;
+  }
+});
 async function emit(event: object) {
   if (
     (event as { state?: string }).state === 'connected' &&
@@ -114,6 +355,10 @@ async function press(label: string) {
   });
 }
 beforeEach(async () => {
+  // Layout and navigation tests do not need the native animation driver.
+  jest
+    .spyOn(AccessibilityInfo, 'isReduceMotionEnabled')
+    .mockResolvedValue(true);
   jest.clearAllMocks();
   NativeModules.Band.getRememberedBand.mockReset().mockResolvedValue(null);
   NativeModules.Band.getHealthCache.mockReset().mockResolvedValue(null);
@@ -198,6 +443,7 @@ test('relaunch restores the saved profile and reconnects without replaying setti
     ),
   ).toBe(false);
   await press('Open settings');
+  await press('User details');
   expect(text()).toContain('175 cm');
   expect(text()).toContain('72 kg');
   expect(text()).toContain('07:30');
@@ -231,8 +477,11 @@ test('explicitly disconnected bands retain settings without reconnecting on laun
   });
   expect(NativeModules.Band.reconnectRememberedBand).not.toHaveBeenCalled();
   await press('Open settings');
+  expect(text()).not.toContain('168 cm');
+  await press('User details');
   expect(text()).toContain('168 cm');
   expect(text()).toContain('08:00');
+  await press('Back');
   await press('Back');
   await press('Manage saved band');
   expect(text()).toContain('Reconnect saved band');
@@ -534,6 +783,52 @@ test('shows the local success animation only after the band connects', async () 
   expect(text()).not.toContain('Connected successfully');
 });
 
+test('power-off recovery allows selecting another band without disconnecting or unpairing', async () => {
+  await press('Connect your band');
+  await emit({ type: 'state', state: 'connected' });
+  await emit({ type: 'state', state: 'disconnected' });
+  await press('Search for a band');
+  await emit({
+    type: 'device',
+    address: '11:22:33:44:55:66',
+    name: "anas's vanta",
+    rssi: -50,
+  });
+  expect(text()).toContain("anas's vanta");
+  await press("Connect to anas's vanta");
+  expect(NativeModules.Band.connect).toHaveBeenCalledWith(
+    '11:22:33:44:55:66',
+    '0000',
+  );
+  expect(NativeModules.Band.disconnect).not.toHaveBeenCalled();
+});
+
+test('saved scan nickname takes precedence over a generic advertised name', async () => {
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    autoReconnect: false,
+    connected: false,
+    settings: { bandName: "anas's vanta" },
+  });
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<App />);
+  });
+  await press('Manage saved band');
+  await press('Search for a band');
+  await emit({
+    type: 'device',
+    address: 'AA:BB:CC:DD:EE:FF',
+    name: 'Band',
+    rssi: -50,
+  });
+  expect(
+    screen.root.findAllByProps({
+      accessibilityLabel: "Connect to anas's vanta",
+    }).length,
+  ).toBeGreaterThan(0);
+});
+
 test('scans, verifies a selected band, and reads battery before activity', async () => {
   await press('Connect your band');
   expect(screen.root.findAllByType(TextInput)).toHaveLength(0);
@@ -564,12 +859,12 @@ test('goal rings use saved targets and remain visible offline', async () => {
   await press('Search for a band');
   await emit({
     type: 'device',
-    name: 'VIGOR',
+    name: 'Factory name',
     address: 'AA:BB:CC:DD:EE:FF',
     rssi: -50,
   });
-  await press('Connect to Fitness band');
-  expect(text()).not.toMatch(/vigor|veepoo/i);
+  await press('Connect to Factory name');
+  expect(text()).not.toMatch(/veepoo/i);
   await emit({ type: 'state', state: 'connected' });
   await act(async () => {
     screen.root
@@ -594,11 +889,11 @@ test('can return to default connection after entering a custom code', async () =
   await press('Search for a band');
   await emit({
     type: 'device',
-    name: 'VIGOR',
+    name: 'Factory name',
     address: 'AA:BB:CC:DD:EE:FF',
     rssi: -55,
   });
-  await press('Connect to Fitness band');
+  await press('Connect to Factory name');
   expect(NativeModules.Band.connect).toHaveBeenCalledWith(
     'AA:BB:CC:DD:EE:FF',
     '0000',
@@ -646,7 +941,8 @@ test('home has an overview and routes to separate pages without disconnecting', 
   expect(text()).not.toContain('Health insights');
   await press('Back');
   await press('Open settings');
-  expect(text()).toContain('Profile & goals');
+  expect(text()).toContain('User details');
+  expect(text()).not.toContain('Height (cm)');
   expect(text()).not.toContain('Workout controls');
   await press('Back');
   expect(text()).not.toContain('GPS & safety');
@@ -661,7 +957,8 @@ test('home goals and summary tiles open the matching detail pages', async () => 
   expect(text()).toContain('Movement');
   expect(text()).toContain('1,234');
   await press('Edit step goal');
-  expect(text()).toContain('Profile & goals');
+  expect(text()).toContain('User details');
+  expect(text()).toContain('Height (cm)');
   await press('Back');
   expect(text()).toContain('Movement');
   await press('Back');
@@ -723,7 +1020,7 @@ test('Back returns to the previous page and retains each page scroll position', 
   )[0];
   await act(async () => monitoring.props.onPress());
   expect(text()).toContain('Automatic heart-rate monitoring');
-  expect(text()).not.toContain('Profile & goals');
+  expect(text()).not.toContain('Height (cm)');
   expect(text()).not.toContain('Reminders');
   await press('Back');
   expect(text()).toContain('Measure heart rate');

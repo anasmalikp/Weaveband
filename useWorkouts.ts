@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { NativeEventEmitter, NativeModules } from 'react-native';
+import { AppState, NativeEventEmitter, NativeModules } from 'react-native';
 import {
   asRecords,
   type Capabilities,
@@ -11,6 +11,8 @@ import {
   applyWorkoutReport,
   sportKey,
   workoutPhase,
+  workoutGpsSupport,
+  hasWorkoutTelemetry,
   type SportKey,
   type WorkoutSession,
 } from './workouts';
@@ -22,12 +24,16 @@ export function useWorkouts({
   caps,
   run,
   runQuiet = run,
+  bandKey,
+  visible = false,
 }: {
   connected: boolean;
   disabled: boolean;
   caps: Capabilities;
   run: (action: () => Promise<void>) => Promise<void>;
   runQuiet?: (action: () => Promise<void>) => Promise<void>;
+  bandKey?: string;
+  visible?: boolean;
 }) {
   const api: DeviceAPI = NativeModules.Band;
   const [selected, setSelected] = useState<SportKey>();
@@ -42,6 +48,20 @@ export function useWorkouts({
   const selection = useRef<SportKey | undefined>(undefined);
   const inFlight = useRef(false);
   const reportVersion = useRef(0);
+  const historyBand = useRef(bandKey);
+  const readInFlight = useRef(false);
+  const lastTelemetry = useRef(0);
+  const [foreground, setForeground] = useState(
+    AppState.currentState === 'active',
+  );
+  const foregroundRef = useRef(foreground);
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => {
+      foregroundRef.current = state === 'active';
+      setForeground(state === 'active');
+    });
+    return () => listener?.remove();
+  }, []);
   const canControl =
     connected &&
     (caps.workoutControl === true || caps.legacyWorkoutControl === true);
@@ -53,11 +73,18 @@ export function useWorkouts({
   useEffect(() => {
     const generation = ++epoch.current;
     current.current = undefined;
+    readInFlight.current = false;
+    lastTelemetry.current = 0;
+    inFlight.current = false;
+    setWorking('');
     selection.current = undefined;
     setSession(undefined);
     setSelected(undefined);
     setRecord(undefined);
-    setHistory(undefined);
+    if (!bandKey || historyBand.current !== bandKey) {
+      historyBand.current = bandKey;
+      setHistory(undefined);
+    }
     setError('');
     setHistoryError('');
     if (!connected || !api) return;
@@ -76,6 +103,7 @@ export function useWorkouts({
         )
           return;
         const data = event.data as DeviceRecord;
+        if (hasWorkoutTelemetry(data)) lastTelemetry.current = Date.now();
         const key =
           sportKey(data) ?? current.current?.sport ?? selection.current;
         if (!key) return;
@@ -89,7 +117,7 @@ export function useWorkouts({
       epoch.current = generation + 1;
       listener.remove();
     };
-  }, [connected, api]);
+  }, [connected, api, bandKey]);
 
   async function control(
     action: Control,
@@ -98,7 +126,10 @@ export function useWorkouts({
   ) {
     if (!key || !canControl || (!quiet && (disabled || inFlight.current)))
       return;
+    if (action === 'READ' && readInFlight.current) return;
+    if (action === 'READ') readInFlight.current = true;
     const token = epoch.current;
+    if (action !== 'READ') reportVersion.current++;
     const before = reportVersion.current;
     if (!quiet) {
       inFlight.current = true;
@@ -121,9 +152,17 @@ export function useWorkouts({
           const data = value as DeviceRecord;
           const phase = workoutPhase(data);
           // Read acknowledgments without state/telemetry must not fabricate live progress.
-          if (action === 'READ' && !phase) return;
+          if (
+            action === 'READ' &&
+            !phase &&
+            !(hasWorkoutTelemetry(data) && current.current)
+          )
+            return;
           if (before !== reportVersion.current) return;
-          const confirmed = data.control === action || phase !== undefined;
+          const confirmed =
+            data.control === action ||
+            phase !== undefined ||
+            (action === 'READ' && hasWorkoutTelemetry(data));
           if (!confirmed)
             throw new Error('The band did not confirm this action.');
           const fallbackControl =
@@ -136,13 +175,16 @@ export function useWorkouts({
             fallbackControl,
           );
           saveSession(next);
+          if (hasWorkoutTelemetry(data)) lastTelemetry.current = Date.now();
         } catch (e) {
           if (token === epoch.current)
             setError(e instanceof Error ? e.message : String(e));
         }
       });
     } finally {
-      if (!quiet) {
+      if (token === epoch.current && action === 'READ')
+        readInFlight.current = false;
+      if (!quiet && token === epoch.current) {
         inFlight.current = false;
         setWorking('');
       }
@@ -197,6 +239,57 @@ export function useWorkouts({
         : undefined,
     [active, session],
   );
+  const liveRead = useRef<() => Promise<void>>(async () => {});
+  liveRead.current = async () => {
+    if (
+      !foregroundRef.current ||
+      !visible ||
+      disabled ||
+      inFlight.current ||
+      readInFlight.current ||
+      !current.current ||
+      current.current.phase !== 'running' ||
+      current.current.sport !== selection.current
+    )
+      return;
+    if (lastTelemetry.current && Date.now() - lastTelemetry.current < 7000)
+      return;
+    await control('READ', current.current.sport, true);
+  };
+  useEffect(() => {
+    if (
+      !foreground ||
+      !visible ||
+      !canControl ||
+      session?.phase !== 'running' ||
+      selected !== session.sport ||
+      record
+    )
+      return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      try {
+        await liveRead.current();
+      } finally {
+        if (!disposed) timer = setTimeout(tick, 5000);
+      }
+    };
+    timer = setTimeout(tick, 1000);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [
+    foreground,
+    visible,
+    canControl,
+    session?.phase,
+    session?.sport,
+    selected,
+    record,
+    bandKey,
+  ]);
   return {
     selected,
     record,
@@ -209,6 +302,7 @@ export function useWorkouts({
     canControl,
     canPause: connected && caps.workoutControl === true,
     canHistory: connected && caps.workouts === true && !active,
+    gpsSupported: workoutGpsSupport(caps, history),
     summary,
     choose: (key: SportKey) => {
       selection.current = key;

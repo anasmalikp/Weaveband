@@ -1,3 +1,8 @@
+/** Display a configured name verbatim. Never infer a model or rewrite a nickname. */
+export function bandDisplayName(value?: string | null): string {
+  return value?.trim() ? value : 'Band';
+}
+
 /** The SDK validates encoded byte length, not the number of visible characters. */
 export function validateBandName(value: string, maximumBytes: number): string {
   const name = value.trim();
