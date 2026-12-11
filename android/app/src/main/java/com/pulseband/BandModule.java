@@ -198,6 +198,46 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
     manager.setCallAlertsEnabled(enabled, promise);
   }
 
+  @ReactMethod
+  public void authenticateAndGetCapabilities(String password, Promise promise) {
+    manager.authenticateAndGetCapabilities(password, promise);
+  }
+
+  @ReactMethod
+  public void enableContinuousTracking(Promise promise) {
+    manager.enableContinuousTracking(promise);
+  }
+
+  @ReactMethod
+  public void syncRawOriginData(double days, Promise promise) {
+    manager.syncRawOriginData(days, promise);
+  }
+
+  @ReactMethod
+  public void syncRawSleepData(double days, Promise promise) {
+    manager.syncRawSleepData(days, promise);
+  }
+
+  @ReactMethod
+  public void readSportGpsData(Promise promise) {
+    manager.readSportGpsData(promise);
+  }
+
+  @ReactMethod
+  public void startEcgStream(Promise promise) {
+    manager.startEcgStream(promise);
+  }
+
+  @ReactMethod
+  public void getLastSyncedTimestamp(String mac, Promise promise) {
+    manager.getLastSyncedTimestamp(mac, promise);
+  }
+
+  @ReactMethod
+  public void setLastSyncedTimestamp(String mac, String isoTimestamp, Promise promise) {
+    manager.setLastSyncedTimestamp(mac, isoTimestamp, promise);
+  }
+
   @Override public void onHostResume() { manager.onHostResume(); }
   @Override public void onHostPause() { manager.onHostPause(); }
   @Override public void onHostDestroy() { manager.onHostPause(); }

@@ -536,6 +536,7 @@ final class BandConnectionManager {
     p.resolve(value);
     updateBackgroundPolicy();
     drainAlerts();
+    handler.post(this::drainBleQueue);
   }
 
   private void fail(String code, String message) {
@@ -546,7 +547,7 @@ final class BandConnectionManager {
     android.util.Log.w("PulseBand", "Request failed: " + code + " " + message);
     p.reject(code, message);
     if (code.equals("AUTH") || code.equals("SAVED_STATE")) retriesPaused = true;
-    handler.post(() -> { updateBackgroundPolicy(); drainAlerts(); });
+    handler.post(() -> { updateBackgroundPolicy(); drainAlerts(); drainBleQueue(); });
   }
 
   private void reset(String message) {
@@ -556,6 +557,10 @@ final class BandConnectionManager {
     transfers.clear();
     handler.removeCallbacks(transferExpiry);
     alerts.clear();
+    while (!bleQueue.isEmpty()) {
+      QueuedBleTask queued = bleQueue.poll();
+      if (queued != null) queued.promise.reject("DISCONNECTED", message);
+    }
     sendingAlert = false;
     if (alertTimeout != null) handler.removeCallbacks(alertTimeout);
     alertTimeout = null;
@@ -1091,6 +1096,44 @@ final class BandConnectionManager {
   }
 
   /** Extended commands use the same guard, timeout, and session identity as core commands. */
+  private final java.util.ArrayDeque<QueuedBleTask> bleQueue = new java.util.ArrayDeque<>();
+
+  private static final class QueuedBleTask {
+    final Promise promise;
+    final Runnable run;
+    QueuedBleTask(Promise promise, Runnable run) {
+      this.promise = promise;
+      this.run = run;
+    }
+  }
+
+  private void enqueueBle(Promise promise, Runnable task) {
+    handler.post(
+        () -> {
+          if (!ready) {
+            promise.reject("DISCONNECTED", "Connect your band first.");
+            return;
+          }
+          if (pending == null && !sendingAlert && !stopping && !disconnecting && !measuring) {
+            task.run();
+          } else {
+            bleQueue.add(new QueuedBleTask(promise, task));
+          }
+        });
+  }
+
+  private void drainBleQueue() {
+    if (pending != null || sendingAlert || stopping || disconnecting || measuring) return;
+    QueuedBleTask next = bleQueue.poll();
+    if (next == null) return;
+    if (!ready) {
+      next.promise.reject("DISCONNECTED", "Band disconnected");
+      drainBleQueue();
+      return;
+    }
+    next.run.run();
+  }
+
   public void getFeatures(Promise promise) {
     handler.post(
         () -> {
@@ -1760,6 +1803,286 @@ final class BandConnectionManager {
             promise.resolve(enabled);
           } catch (Exception e) {
             promise.reject("CALL_ALERTS", e.getMessage());
+          }
+        });
+  }
+
+  public void authenticateAndGetCapabilities(String password, Promise promise) {
+    enqueueBle(
+        promise,
+        () -> {
+          if (!ready || address == null) {
+            promise.reject("DISCONNECTED", "Connect your band first.");
+            return;
+          }
+          String pwd = password == null ? "" : password.trim();
+          if (pwd.isEmpty()) {
+            resolveCapabilitiesPayload(promise);
+            return;
+          }
+          if (!pwd.matches("[0-9]{4}")) {
+            promise.reject("INPUT", "Use a four-digit band password.");
+            return;
+          }
+          if (!begin(promise, true, 15000)) return;
+          final int token = generation, request = operation;
+          final PwdData[] pwdBox = {authenticatedData};
+          final boolean[] fnDone = {false};
+          Runnable maybeFinish =
+              () -> {
+                if (token != generation || request != operation || pending == null) return;
+                if (pwdBox[0] != null && fnDone[0]) {
+                  authenticatedData = pwdBox[0];
+                  finish(buildCapabilitiesPayload());
+                }
+              };
+          sdk.confirmDevicePwd(
+              write ->
+                  handler.post(
+                      () -> {
+                        if (token == generation && request == operation && write != Code.REQUEST_SUCCESS)
+                          fail("AUTH", "Password request failed.");
+                      }),
+              new IPwdDataListener() {
+                public void onPwdDataChange(PwdData data) {
+                  handler.post(
+                      () -> {
+                        if (token != generation || request != operation || pending == null) return;
+                        if (data.getmStatus() != EPwdStatus.CHECK_SUCCESS
+                            && data.getmStatus() != EPwdStatus.CHECK_AND_TIME_SUCCESS) {
+                          fail("AUTH", "Band rejected the password.");
+                          return;
+                        }
+                        pwdBox[0] = data;
+                        maybeFinish.run();
+                      });
+                }
+
+                public void onConnectionConfirmTimeout() {
+                  handler.post(
+                      () -> {
+                        if (token == generation && request == operation)
+                          fail("AUTH", "Band confirmation timed out.");
+                      });
+                }
+              },
+              new IDeviceFuctionDataListener() {
+                public void onFunctionSupportDataChange(FunctionDeviceSupportData data) {
+                  handler.post(
+                      () -> {
+                        if (token != generation || request != operation) return;
+                        if (data.getWathcDay() > 0) sleepHistoryDays = Math.min(7, data.getWathcDay());
+                        features.setHistoryDays(data.getWathcDay());
+                        features.setHeartSupport(data.getHeartDetect());
+                        fnDone[0] = true;
+                        maybeFinish.run();
+                      });
+                }
+                public void onDeviceFunctionPackage1Report(DeviceFunctionPackage1 d) {}
+                public void onDeviceFunctionPackage2Report(DeviceFunctionPackage2 d) {}
+                public void onDeviceFunctionPackage3Report(DeviceFunctionPackage3 d) {}
+                public void onDeviceFunctionPackage4Report(DeviceFunctionPackage4 d) {}
+                public void onDeviceFunctionPackage5Report(DeviceFunctionPackage5 d) {}
+              },
+              new ISocialMsgDataListener() {
+                public void onSocialMsgSupportDataChange(FunctionSocailMsgData d) {}
+                public void onSocialMsgSupportDataChange2(FunctionSocailMsgData d) {}
+              },
+              d -> {},
+              pwd,
+              true);
+        });
+  }
+
+  private WritableMap buildCapabilitiesPayload() {
+    WritableMap caps = features.capabilities(sdk);
+    caps.putBoolean("authenticated", true);
+    caps.putString("deviceId", address == null ? "" : address);
+    caps.putString("deviceName", resolvedDeviceName(address));
+    caps.putString("sdkVersion", "2.3.95.15");
+    if (authenticatedData != null) {
+      caps.putString("firmware", authenticatedData.getDeviceVersion());
+      caps.putInt("deviceNumber", authenticatedData.getDeviceNumber());
+    }
+    return caps;
+  }
+
+  private void resolveCapabilitiesPayload(Promise promise) {
+    try {
+      WritableMap caps = buildCapabilitiesPayload();
+      try { preferences.capabilities(address, caps); } catch (Exception ignored) {}
+      promise.resolve(caps);
+      handler.post(this::drainBleQueue);
+    } catch (Exception e) {
+      promise.reject("FEATURES", e.getMessage());
+      handler.post(this::drainBleQueue);
+    }
+  }
+
+  public void enableContinuousTracking(Promise promise) {
+    enqueueBle(promise, () -> deviceCommand("enableContinuousTracking", Arguments.createMap(), promise));
+  }
+
+  public void syncRawOriginData(double days, Promise promise) {
+    enqueueBle(
+        promise,
+        () -> {
+          WritableMap options = Arguments.createMap();
+          options.putDouble("days", Double.isFinite(days) && days > 0 ? days : sleepHistoryDays);
+          deviceCommand("rawOriginData", options, promise);
+        });
+  }
+
+  public void syncRawSleepData(double days, Promise promise) {
+    enqueueBle(
+        promise,
+        () -> {
+          if (!begin(promise, true, 30000)) return;
+          final int token = generation, request = operation;
+          final int requested = Double.isFinite(days) && days > 0 ? (int) days : sleepHistoryDays;
+          final int clampedDays = Math.max(1, Math.min(sleepHistoryDays, requested));
+          final java.util.List<WritableMap> intervals = new java.util.ArrayList<>();
+          final LinkedHashMap<String, Boolean> seenSessions = new LinkedHashMap<>();
+          try {
+            sdk.readSleepDataBySetting(
+                code ->
+                    handler.post(
+                        () -> {
+                          if (token == generation && request == operation && code != Code.REQUEST_SUCCESS)
+                            fail("SLEEP", "The band could not read raw sleep records.");
+                        }),
+                new ISleepDataListener() {
+                  private boolean current() {
+                    return token == generation && request == operation && pending != null;
+                  }
+
+                  @Override
+                  public void onSleepDataChange(String day, SleepData data) {
+                    handler.post(
+                        () -> {
+                          if (!current() || data == null || data.getAllSleepTime() <= 0) return;
+                          String start = sleepClock(data.getSleepDown());
+                          String end = sleepClock(data.getSleepUp());
+                          String date = data.getDate() == null ? "" : data.getDate();
+                          String key = date + "|" + start + "|" + end;
+                          if (seenSessions.containsKey(key)) return;
+                          seenSessions.put(key, true);
+
+                          WritableMap anchored = Arguments.createMap();
+                          RecordedTime.sleep(anchored, date, start, end);
+                          if (!anchored.hasKey("startAtUtc") || !anchored.hasKey("endAtUtc")) return;
+                          long startMs;
+                          try {
+                            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                            fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                            startMs = fmt.parse(anchored.getString("startAtUtc")).getTime();
+                          } catch (Exception e) {
+                            return;
+                          }
+                          String line = data.getSleepLine();
+                          boolean precision = data instanceof SleepPrecisionData;
+                          long stepMs = precision ? 60000L : 300000L;
+                          if (line != null && !line.isEmpty() && intervals.size() < 20000) {
+                            String currentStage = null;
+                            long segStartMs = startMs;
+                            for (int i = 0; i < line.length(); i++) {
+                              char c = line.charAt(i);
+                              String stage = precision
+                                  ? (c == '0' ? "deep" : c == '1' ? "light" : c == '2' ? "rem" : "awake")
+                                  : (c == '0' ? "light" : c == '1' ? "deep" : "awake");
+                              if (currentStage == null) {
+                                currentStage = stage;
+                                segStartMs = startMs + i * stepMs;
+                              } else if (!currentStage.equals(stage)) {
+                                WritableMap item = Arguments.createMap();
+                                item.putString("startTime", RecordedTime.iso(segStartMs));
+                                item.putString("endTime", RecordedTime.iso(startMs + i * stepMs));
+                                item.putString("stage", currentStage);
+                                intervals.add(item);
+                                currentStage = stage;
+                                segStartMs = startMs + i * stepMs;
+                              }
+                            }
+                            if (currentStage != null) {
+                              WritableMap item = Arguments.createMap();
+                              item.putString("startTime", RecordedTime.iso(segStartMs));
+                              item.putString("endTime", RecordedTime.iso(startMs + line.length() * stepMs));
+                              item.putString("stage", currentStage);
+                              intervals.add(item);
+                            }
+                          } else {
+                            WritableMap item = Arguments.createMap();
+                            item.putString("startTime", anchored.getString("startAtUtc"));
+                            item.putString("endTime", anchored.getString("endAtUtc"));
+                            item.putString("stage", "light");
+                            intervals.add(item);
+                          }
+                        });
+                  }
+
+                  @Override public void onSleepProgress(float value) {}
+                  @Override public void onSleepProgressDetail(String day, int packageNumber) {}
+
+                  @Override
+                  public void onReadSleepComplete() {
+                    handler.post(
+                        () -> {
+                          if (!current()) return;
+                          WritableArray out = Arguments.createArray();
+                          WritableArray emitted = Arguments.createArray();
+                          for (WritableMap row : intervals) {
+                            WritableMap copy = Arguments.createMap();
+                            copy.merge(row);
+                            out.pushMap(row);
+                            emitted.pushMap(copy);
+                          }
+                          WritableMap event = Arguments.createMap();
+                          event.putArray("intervals", emitted);
+                          emit("rawSleepData", event);
+                          finish(out);
+                        });
+                  }
+                },
+                new ReadSleepSetting(0, false, clampedDays));
+          } catch (Exception e) {
+            fail("SLEEP", "Could not read raw sleep history: " + e.getMessage());
+          }
+        });
+  }
+
+  public void readSportGpsData(Promise promise) {
+    enqueueBle(promise, () -> deviceCommand("workoutHistory", Arguments.createMap(), promise));
+  }
+
+  public void startEcgStream(Promise promise) {
+    enqueueBle(
+        promise,
+        () -> {
+          WritableMap opts = Arguments.createMap();
+          opts.putString("kind", "ecg");
+          deviceCommand("measure", opts, promise);
+        });
+  }
+
+  public void getLastSyncedTimestamp(String mac, Promise promise) {
+    healthStorage.execute(
+        () -> {
+          try {
+            promise.resolve(preferences.getLastSyncedTimestamp(mac));
+          } catch (Exception e) {
+            promise.reject("SYNC_STORAGE", e.getMessage());
+          }
+        });
+  }
+
+  public void setLastSyncedTimestamp(String mac, String isoTimestamp, Promise promise) {
+    healthStorage.execute(
+        () -> {
+          try {
+            preferences.setLastSyncedTimestamp(mac, isoTimestamp);
+            promise.resolve(null);
+          } catch (Exception e) {
+            promise.reject("SYNC_STORAGE", e.getMessage());
           }
         });
   }

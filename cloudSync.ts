@@ -7,6 +7,10 @@ import {
   type BiometricBatch,
   type WellnessResponse,
 } from './wellnessProtocol';
+import type {
+  DashboardResponse,
+  RawSyncUploadPayload,
+} from './valdusSync';
 
 export type UserProfile = {
   height?: number;
@@ -252,12 +256,46 @@ export async function syncBiometricBatch(
     );
   return response;
 }
+export async function syncRawBiometrics(
+  url: string,
+  token: string,
+  deviceId: string,
+  payload: RawSyncUploadPayload,
+): Promise<{
+  ok: boolean;
+  acknowledged: number;
+  deviceId: string;
+  deviceModel: string;
+  syncTimestamp: string;
+}> {
+  return requestJson(
+    url,
+    `/api/bands/${encodeURIComponent(deviceId)}/biometrics`,
+    { method: 'POST', token, body: payload },
+  );
+}
+
+export function fetchDashboard(
+  url: string,
+  token: string,
+  deviceId: string,
+  timeZone: string,
+): Promise<DashboardResponse> {
+  return requestJson(
+    url,
+    `/api/bands/${encodeURIComponent(
+      deviceId,
+    )}/wellness?timeZone=${encodeURIComponent(timeZone)}`,
+    { token },
+  );
+}
+
 export function fetchWellness(
   url: string,
   token: string,
   deviceId: string,
   timeZone: string,
-): Promise<WellnessResponse> {
+): Promise<DashboardResponse | WellnessResponse> {
   return requestJson(
     url,
     `/api/bands/${encodeURIComponent(

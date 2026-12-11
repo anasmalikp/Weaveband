@@ -264,6 +264,22 @@ final class BandPreferences {
     return result;
   }
 
+  String getLastSyncedTimestamp(String mac) throws Exception {
+    if (mac == null || mac.isEmpty()) return null;
+    JSONObject data = record(mac);
+    String ts = data.optString("lastSyncedTimestamp", "");
+    return ts.isEmpty() ? null : ts;
+  }
+
+  void setLastSyncedTimestamp(String mac, String isoTimestamp) throws Exception {
+    if (mac == null || mac.isEmpty()) throw new Exception("Missing band address");
+    JSONObject data;
+    try { data = record(mac); } catch (Exception ignored) { data = new JSONObject(); }
+    if (isoTimestamp == null || isoTimestamp.isEmpty()) data.remove("lastSyncedTimestamp");
+    else data.put("lastSyncedTimestamp", isoTimestamp);
+    write(mac, data);
+  }
+
   void capabilities(String mac, WritableMap capabilities) throws Exception {
     if (mac == null) return;
     JSONObject data = record(mac), settings = data.optJSONObject("settings");

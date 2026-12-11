@@ -94,8 +94,10 @@ final class BandFeatures {
     m.putString("temperatureDataUnit", "unknown");
     m.putBoolean("bloodPressure", support.isSupportBp());
     m.putBoolean("temperature", support.isSupportReadTempture());
+    m.putBoolean("temperatureFunction", support.isSupportReadTempture());
     m.putBoolean("temperatureMeasure", support.isSupportCheckTemptureByApp());
     m.putBoolean("hrv", support.isSupportHRV());
+    m.putBoolean("hrvFunction", support.isSupportHRV() || support.isSupportAllDayHRV());
     m.putBoolean("hrvHistory", support.isSupportAllDayHRV());
     m.putBoolean("oxygenHistory", support.supportSpo2hAllDay());
     m.putBoolean("temperatureHistory", support.isSupportReadTempture());
@@ -113,6 +115,8 @@ final class BandFeatures {
     m.putBoolean("autoMonitoring", support.isSupportAutoMeasure());
     m.putBoolean("manualHistory", support.isSupportReadDeviceManual());
     m.putBoolean("workouts", support.isSupportSportModel());
+    m.putBoolean("sportModel", support.isSupportSportModel());
+    m.putBoolean("agps", support.isSupoortAGPS());
     if (workoutGps == null) m.putNull("workoutGps");
     else m.putBoolean("workoutGps", workoutGps);
     m.putBoolean("workoutControl", support.isSupportSportStatus());
@@ -252,6 +256,12 @@ final class BandFeatures {
         break;
       case "dailyHistory":
         daily(r, false, options);
+        break;
+      case "rawOriginData":
+        rawOriginData(options, r);
+        break;
+      case "enableContinuousTracking":
+        enableContinuousTracking(r);
         break;
       case "metricHistory":
         metricHistory(options.getString("kind"), options, r);
@@ -781,6 +791,159 @@ final class BandFeatures {
         v.putMap("bloodComponents", snapshot(a.getBloodComponent()));
     }
     if (!v.toHashMap().isEmpty()) add(result, "daily", d.getmTime(), v);
+  }
+
+  /** Reads raw 5-minute origin blocks (HR, HRV, SpO2, steps, calories, skin temp) over N days. */
+  private void rawOriginData(ReadableMap options, BandConnectionManager.FeatureRequest r) {
+    int requestedDays = options != null && options.hasKey("days") ? (int) options.getDouble("days") : historyDays;
+    int clampedDays = Math.max(1, Math.min(historyDays, requestedDays));
+    Map<String, WritableMap> blocksByTs = new LinkedHashMap<>();
+    BiConsumer<String, Object[]> cb =
+        (name, args) ->
+            r.post(
+                () -> {
+                  if (name.equals("onReadTimeout")) {
+                    r.reject("Raw origin data transfer timed out.");
+                    return;
+                  }
+                  if (name.equals("onReadOriginProgress")) {
+                    r.progress("rawOrigin", Math.round((Float) args[0] * 100));
+                    return;
+                  }
+                  if (name.equals("onOringinFiveMinuteDataChange")) {
+                    mergeRawOriginBlock(blocksByTs, (OriginData) args[0]);
+                  } else if (name.equals("onOriginFiveMinuteListDataChange")) {
+                    for (Object item : (List<?>) args[0]) mergeRawOriginBlock(blocksByTs, (OriginData) item);
+                  } else if (name.equals("onOriginHRVOriginListDataChange")) {
+                    for (Object item : (List<?>) args[0]) {
+                      HRVOriginData d = (HRVOriginData) item;
+                      if (d != null && d.getHrvValue() > 0 && d.getHrvValue() < 255) {
+                        WritableMap block = rawBlockForTime(blocksByTs, d.getmTime());
+                        if (block != null) block.putDouble("hrvMs", d.getHrvValue());
+                      }
+                    }
+                  } else if (name.equals("onOriginSpo2OriginListDataChange")) {
+                    for (Object item : (List<?>) args[0]) {
+                      Spo2hOriginData d = (Spo2hOriginData) item;
+                      if (d != null && d.getOxygenValue() > 0 && d.getOxygenValue() <= 100) {
+                        WritableMap block = rawBlockForTime(blocksByTs, d.getmTime());
+                        if (block != null) block.putDouble("spo2Percent", d.getOxygenValue());
+                      }
+                    }
+                  } else if (name.equals("onReadOriginComplete")) {
+                    WritableArray out = Arguments.createArray();
+                    WritableArray emitted = Arguments.createArray();
+                    for (WritableMap block : blocksByTs.values()) {
+                      WritableMap copy = Arguments.createMap();
+                      copy.merge(block);
+                      out.pushMap(block);
+                      emitted.pushMap(copy);
+                    }
+                    WritableMap event = Arguments.createMap();
+                    event.putArray("blocks", emitted);
+                    emit.accept("rawOriginData", event);
+                    r.resolve(out);
+                  }
+                });
+    int version = support.getOriginProtocolVersion();
+    IOriginProgressListener l =
+        version == 3 || version == 5
+            ? listener(IOriginData3Listener.class, cb)
+            : listener(IOriginDataListener.class, cb);
+    sdk.readOriginDataBySetting(r::write, l, new ReadOriginSetting(0, 1, false, clampedDays));
+  }
+
+  private static WritableMap rawBlockForTime(Map<String, WritableMap> blocksByTs, TimeData time) {
+    if (time == null || blocksByTs.size() >= 20000) return null;
+    WritableMap temp = Arguments.createMap();
+    RecordedTime.local(temp, time);
+    if (!temp.hasKey("recordedAtUtc")) return null;
+    String ts = temp.getString("recordedAtUtc");
+    WritableMap existing = blocksByTs.get(ts);
+    if (existing != null) return existing;
+    WritableMap block = Arguments.createMap();
+    block.putString("timestamp", ts);
+    blocksByTs.put(ts, block);
+    return block;
+  }
+
+  private static void mergeRawOriginBlock(Map<String, WritableMap> blocksByTs, OriginData d) {
+    if (d == null) return;
+    WritableMap block = rawBlockForTime(blocksByTs, d.getmTime());
+    if (block == null) return;
+    if (d.getRateValue() > 0 && d.getRateValue() <= 240) block.putDouble("heartRateBpm", d.getRateValue());
+    if (d.getStepValue() >= 0) block.putInt("steps", d.getStepValue());
+    if (d.getCalValue() >= 0) block.putDouble("calories", d.getCalValue());
+    if (d.getTemperature() > 15 && d.getTemperature() <= 45) block.putDouble("skinTempCelsius", d.getTemperature());
+    else if (d.getBaseTemperature() > 15 && d.getBaseTemperature() <= 45) block.putDouble("skinTempCelsius", d.getBaseTemperature());
+    if (d instanceof OriginData3) {
+      OriginData3 a = (OriginData3) d;
+      if (a.getPpgs() != null) {
+        for (int i = a.getPpgs().length - 1; i >= 0; i--) {
+          if (a.getPpgs()[i] > 0 && a.getPpgs()[i] <= 240) { block.putDouble("heartRateBpm", a.getPpgs()[i]); break; }
+        }
+      }
+      if (a.getOxygens() != null) {
+        for (int i = a.getOxygens().length - 1; i >= 0; i--) {
+          if (a.getOxygens()[i] >= 50 && a.getOxygens()[i] <= 100) { block.putDouble("spo2Percent", a.getOxygens()[i]); break; }
+        }
+      }
+    }
+  }
+
+  /** Sequentially enables 24/7 5-min HR, overnight HRV/SpO2, and auto temperature when supported. */
+  private void enableContinuousTracking(BandConnectionManager.FeatureRequest r) {
+    sdk.readCustomSetting(
+        r::write,
+        data ->
+            r.post(
+                () -> {
+                  if (data == null || data.getStatus() == ECustomStatus.FAIL) {
+                    r.reject("Band custom monitoring settings were not returned.");
+                    return;
+                  }
+                  customSetting = AutoDetectState.merge(customSetting, data);
+                  CustomSetting next = new CustomSetting(customSetting);
+                  boolean hrSupported = customSetting.getAutoHeartDetect() != null && customSetting.getAutoHeartDetect().isHaveFunction();
+                  if (hrSupported) next.setOpenAutoHeartDetect(true);
+                  boolean hrvSupported = AutoDetectState.supports(customSetting, "hrv");
+                  if (hrvSupported) next.setIsOpenAutoHRV(EFunctionStatus.SUPPORT_OPEN);
+                  boolean tempSupported = support.isSupportReadTempture() && AutoDetectState.supports(customSetting, "temperature");
+                  if (tempSupported) next.setIsOpenAutoTemperatureDetect(EFunctionStatus.SUPPORT_OPEN);
+
+                  sdk.changeCustomSetting(
+                      r::write,
+                      changed ->
+                          r.post(
+                              () -> {
+                                if (changed == null || changed.getStatus() == ECustomStatus.FAIL) {
+                                  r.reject("Band did not confirm continuous tracking settings.");
+                                  return;
+                                }
+                                WritableMap summary = Arguments.createMap();
+                                summary.putBoolean("heart5Min", hrSupported);
+                                summary.putBoolean("hrv", hrvSupported);
+                                summary.putBoolean("temperature", tempSupported);
+                                if (!support.isSupportSpo2h()) {
+                                  summary.putBoolean("spo2Night", false);
+                                  r.resolve(summary);
+                                  return;
+                                }
+                                sdk.settingSpo2hAutoDetect(
+                                    r::write,
+                                    spo2 ->
+                                        r.post(
+                                            () -> {
+                                              boolean ok = spo2 != null
+                                                  && spo2.getOprateResult() != EAllSetStatus.OPEN_FAIL
+                                                  && spo2.getOprateResult() != EAllSetStatus.SETTING_FAIL;
+                                              summary.putBoolean("spo2Night", ok && spo2.getOprateResult() != EAllSetStatus.UNSUPPORT);
+                                              r.resolve(summary);
+                                            }),
+                                    new AllSetSetting(EAllSetType.SPO2H_NIGHT_AUTO_DETECT, 0, 0, 8, 0, 1, 1));
+                              }),
+                      next);
+                }));
   }
 
   private void manual(BandConnectionManager.FeatureRequest r) {

@@ -43,7 +43,17 @@ import WellnessCard, {
   type WellnessPage,
 } from './WellnessCard';
 import WellnessDetails from './WellnessDetails';
-import { WellnessScoreSession, type WellnessScoreStore } from './wellnessCache';
+import {
+  isDashboardResponse,
+  WellnessScoreSession,
+  type ScorePayload,
+  type WellnessScoreStore,
+} from './wellnessCache';
+import {
+  runSequentialValdusSync,
+  type DashboardResponse,
+  type ValdusNativeBridge,
+} from './valdusSync';
 import { FluidMotionProvider, FluidNumber, FluidValue } from './FluidMotion';
 import { normalizeHealth, type WellnessResponse } from './wellnessProtocol';
 import {
@@ -93,6 +103,7 @@ import {
   unpairBand,
   updateAccountProfile,
   syncBiometricBatch,
+  syncRawBiometrics,
   fetchWellness,
   confirmCuffCalibration,
   wellnessStorageOwner,
@@ -171,6 +182,14 @@ interface BandAPI extends SyncBand {
   stopHeart(): Promise<void>;
   getCallAlertsEnabled?(): Promise<boolean>;
   setCallAlertsEnabled?(enabled: boolean): Promise<boolean>;
+  authenticateAndGetCapabilities?: ValdusNativeBridge['authenticateAndGetCapabilities'];
+  enableContinuousTracking?: ValdusNativeBridge['enableContinuousTracking'];
+  syncRawOriginData?: ValdusNativeBridge['syncRawOriginData'];
+  syncRawSleepData?: ValdusNativeBridge['syncRawSleepData'];
+  readSportGpsData?: ValdusNativeBridge['readSportGpsData'];
+  startEcgStream?: ValdusNativeBridge['startEcgStream'];
+  getLastSyncedTimestamp?: ValdusNativeBridge['getLastSyncedTimestamp'];
+  setLastSyncedTimestamp?: ValdusNativeBridge['setLastSyncedTimestamp'];
 }
 const band: BandAPI = NativeModules.Band;
 const statuses: Record<string, string> = {
@@ -430,7 +449,7 @@ function Dashboard() {
   const wellnessSync = useRef<WellnessSync | undefined>(undefined);
   const [wellnessState, setWellnessState] = useState<{
     scope: string;
-    result: WellnessResponse;
+    result: ScorePayload;
     cached: boolean;
   }>();
   const [wellnessError, setWellnessError] = useState('');
@@ -451,6 +470,12 @@ function Dashboard() {
     wellnessState && wellnessState.scope === scoreScope
       ? wellnessState.result
       : undefined;
+  const dashboard: DashboardResponse | undefined = isDashboardResponse(wellness)
+    ? wellness
+    : undefined;
+  const legacyWellness: WellnessResponse | undefined = dashboard
+    ? undefined
+    : (wellness as WellnessResponse | undefined);
   const wellnessCached =
     wellnessState?.scope === scoreScope && wellnessState?.cached === true;
   const scoreTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -1056,6 +1081,30 @@ function Dashboard() {
       if (mounted.current) {
         transfer = (await band.beginBackgroundTransfer?.()) ?? null;
         await syncController.current?.sync();
+        const activeAccount = accountRef.current;
+        const deviceId = rememberedRef.current?.address;
+        if (
+          activeAccount?.token &&
+          deviceId &&
+          !blockedSyncAddressesRef.current.has(deviceId) &&
+          band.authenticateAndGetCapabilities &&
+          band.enableContinuousTracking &&
+          band.syncRawOriginData &&
+          band.syncRawSleepData
+        ) {
+          await runSequentialValdusSync(band as unknown as ValdusNativeBridge, {
+            deviceId,
+            deviceName: rememberedRef.current?.name,
+            upload: payload =>
+              syncRawBiometrics(
+                activeAccount.backendUrl,
+                activeAccount.token,
+                deviceId,
+                payload,
+              ),
+          }).catch(() => {});
+          refreshWellness().catch(() => {});
+        }
       }
     } catch (failure) {
       if (mounted.current)
@@ -1408,9 +1457,11 @@ function Dashboard() {
           <WellnessCard
             key={scoreScope ?? 'no-scores'}
             colors={colors}
-            result={wellness}
+            result={legacyWellness}
+            dashboard={dashboard}
             cached={wellnessCached}
             open={setPage}
+            openFeature={setPage}
           />
         )}
         {account?.token && isWellnessPage(page) && (
@@ -1418,7 +1469,8 @@ function Dashboard() {
             key={`${scoreScope}:${page}`}
             page={page}
             colors={colors}
-            result={wellness}
+            result={legacyWellness}
+            dashboard={dashboard}
             cached={wellnessCached}
             error={wellnessError}
             status={uploadStatus}
@@ -1667,6 +1719,10 @@ function Dashboard() {
                 .filter(
                   ([destination]) =>
                     (destination !== 'Cycle' || !isMaleProfile) &&
+                    (destination !== 'ECG' ||
+                      (dashboard
+                        ? dashboard.deviceCapabilities.hasEcg
+                        : capabilities.ecg !== false)) &&
                     (destination !== 'Safety' ||
                       (connected &&
                         (capabilities.safety === true ||

@@ -8,6 +8,7 @@ import {
 } from './WellnessCard';
 import type { Palette } from './theme';
 import type { WellnessResponse } from './wellnessProtocol';
+import type { DashboardResponse } from './valdusSync';
 import type { UploadStatus } from './wellnessSync';
 import {
   FluidNumber,
@@ -37,6 +38,7 @@ const explanation: Record<WellnessPage, string> = {
 export default function WellnessDetails({
   page,
   result,
+  dashboard,
   status,
   error,
   colors,
@@ -46,6 +48,7 @@ export default function WellnessDetails({
 }: {
   page: WellnessPage;
   result?: WellnessResponse;
+  dashboard?: DashboardResponse;
   status: UploadStatus;
   error?: string;
   colors: Palette;
@@ -69,6 +72,199 @@ export default function WellnessDetails({
   const heading = [s.heading, { color: colors.text }];
   const known = (value: number | undefined | null): value is number =>
     typeof value === 'number' && Number.isFinite(value);
+
+  if (dashboard) {
+    const fmt = (min: number) => {
+      const m = Math.max(0, Math.round(min));
+      return `${Math.floor(m / 60)}h ${m % 60}m`;
+    };
+    const sleepPerf =
+      dashboard.sleep.needMinutes > 0
+        ? Math.min(
+            100,
+            Math.round(
+              (dashboard.sleep.totalMinutes / dashboard.sleep.needMinutes) *
+                100,
+            ),
+          )
+        : 0;
+    const isStrain = page === 'Stress score';
+    const isSleep = page === 'Sleep score';
+    const heroScore = isSleep
+      ? sleepPerf
+      : isStrain
+      ? Math.round((dashboard.strain.score / 21) * 100)
+      : dashboard.recovery.score;
+    const heroColor = isSleep
+      ? '#5E8BFF'
+      : isStrain
+      ? colors.accent
+      : dashboard.recovery.zone === 'green'
+      ? '#16C784'
+      : dashboard.recovery.zone === 'yellow'
+      ? '#F5A623'
+      : '#EA3943';
+
+    return (
+      <View style={s.page}>
+        <View style={[...card, s.hero]}>
+          <Text style={[s.eyebrow, { color: colors.caption }]}>
+            {isStrain
+              ? 'CARDIOVASCULAR STRAIN'
+              : isSleep
+              ? 'SLEEP COACH'
+              : 'DAILY RECOVERY'}
+          </Text>
+          {isStrain ? (
+            <View style={s.strainHero}>
+              <Text style={[s.strainHeroScore, { color: colors.text }]}>
+                {dashboard.strain.score.toFixed(1)}
+              </Text>
+              <Text style={body}>out of 21.0</Text>
+            </View>
+          ) : (
+            <ScoreRing
+              score={heroScore}
+              color={heroColor}
+              colors={colors}
+              large
+            />
+          )}
+          <Text style={[body, s.center]}>
+            {isStrain
+              ? dashboard.strain.insight
+              : isSleep
+              ? `Recommended bedtime ${dashboard.sleep.recommendedBedtime} to meet ${fmt(
+                  dashboard.sleep.needMinutes,
+                )} sleep need.`
+              : dashboard.recovery.insight}
+          </Text>
+        </View>
+
+        {!isStrain && !isSleep && (
+          <View style={card}>
+            <Text style={heading}>Recovery drivers</Text>
+            <Detail
+              label="Zone"
+              value={dashboard.recovery.zone.toUpperCase()}
+              colors={colors}
+            />
+            <Detail
+              label="Overnight HRV"
+              value={`${Math.round(dashboard.recovery.hrvMs)} ms (baseline ${Math.round(
+                dashboard.recovery.hrvBaselineMs,
+              )} ms)`}
+              colors={colors}
+            />
+            <Detail
+              label="Resting heart rate"
+              value={`${Math.round(dashboard.recovery.rhrBpm)} bpm (baseline ${Math.round(
+                dashboard.recovery.rhrBaselineBpm,
+              )} bpm)`}
+              colors={colors}
+            />
+            <Detail
+              label="Sleep performance"
+              value={`${dashboard.recovery.sleepPerformancePercent}%`}
+              colors={colors}
+            />
+            {dashboard.recovery.illnessAlert && (
+              <Text style={[s.body, s.illnessText]}>
+                Illness alert: elevated overnight skin temperature or low SpO2
+                detected.
+              </Text>
+            )}
+          </View>
+        )}
+
+        {isStrain && (
+          <View style={card}>
+            <Text style={heading}>Heart Rate Reserve zones</Text>
+            <Detail
+              label="Optimal target range"
+              value={`${dashboard.strain.targetRange[0].toFixed(
+                1,
+              )} – ${dashboard.strain.targetRange[1].toFixed(1)}`}
+              colors={colors}
+            />
+            <Detail
+              label="Calories burned"
+              value={`${Math.round(dashboard.strain.calories)} kcal`}
+              colors={colors}
+            />
+            {(
+              [
+                ['Zone 1 (50–60% HRR)', dashboard.strain.zonesMinutes.z1],
+                ['Zone 2 (60–70% HRR)', dashboard.strain.zonesMinutes.z2],
+                ['Zone 3 (70–80% HRR)', dashboard.strain.zonesMinutes.z3],
+                ['Zone 4 (80–90% HRR)', dashboard.strain.zonesMinutes.z4],
+                ['Zone 5 (90%+ HRR)', dashboard.strain.zonesMinutes.z5],
+              ] as const
+            ).map(([label, mins]) => (
+              <Detail key={label} label={label} value={`${mins} min`} colors={colors} />
+            ))}
+          </View>
+        )}
+
+        {isSleep && (
+          <View style={card}>
+            <Text style={heading}>Sleep breakdown</Text>
+            <Detail
+              label="Time asleep"
+              value={fmt(dashboard.sleep.totalMinutes)}
+              colors={colors}
+            />
+            <Detail
+              label="Sleep need"
+              value={fmt(dashboard.sleep.needMinutes)}
+              colors={colors}
+            />
+            <Detail
+              label="Sleep efficiency"
+              value={`${dashboard.sleep.efficiencyPercent}%`}
+              colors={colors}
+            />
+            <Detail
+              label="Restorative (Deep + REM)"
+              value={fmt(dashboard.sleep.restorativeMinutes)}
+              colors={colors}
+            />
+            <Detail
+              label="Recommended bedtime"
+              value={dashboard.sleep.recommendedBedtime}
+              colors={colors}
+            />
+          </View>
+        )}
+
+        <View style={card}>
+          <View style={s.row}>
+            <Text style={heading}>Sync & data</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Refresh wellness scores"
+              onPress={refresh}
+              style={s.refresh}
+            >
+              <Text style={[s.buttonLabel, { color: colors.accent }]}>
+                Refresh ↻
+              </Text>
+            </Pressable>
+          </View>
+          <Text style={body}>{status.message}</Text>
+          {!!error && (
+            <Text
+              accessibilityRole="alert"
+              style={[s.body, { color: colors.errorText }]}
+            >
+              {error}
+            </Text>
+          )}
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={s.page}>
       <View style={[...card, s.hero]}>
@@ -352,4 +548,11 @@ const s = StyleSheet.create({
   button: { padding: 14, borderWidth: 1, borderRadius: 16 },
   buttonLabel: { fontSize: 13, fontWeight: '600' },
   refresh: { minHeight: 44, justifyContent: 'center', paddingLeft: 10 },
+  strainHero: { alignItems: 'center', gap: 4 },
+  strainHeroScore: {
+    fontSize: 48,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  illnessText: { color: '#EA3943' },
 });

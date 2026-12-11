@@ -1,4 +1,5 @@
 import type { WellnessResponse } from './wellnessProtocol';
+import type { DashboardResponse } from './valdusSync';
 
 export interface WellnessScoreStore {
   getWellnessScores(owner: string, device: string): Promise<string | null>;
@@ -11,6 +12,45 @@ export interface WellnessScoreStore {
 
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
+
+export function isDashboardResponse(value: unknown): value is DashboardResponse {
+  if (!record(value)) return false;
+  const r = value.recovery,
+    st = value.strain,
+    sl = value.sleep,
+    dc = value.deviceCapabilities;
+  if (!record(r) || !record(st) || !record(sl) || !record(dc)) return false;
+  if (
+    typeof r.score !== 'number' ||
+    !['green', 'yellow', 'red'].includes(String(r.zone)) ||
+    typeof r.illnessAlert !== 'boolean' ||
+    typeof r.insight !== 'string'
+  )
+    return false;
+  if (
+    typeof st.score !== 'number' ||
+    !Array.isArray(st.targetRange) ||
+    !record(st.zonesMinutes) ||
+    typeof st.calories !== 'number'
+  )
+    return false;
+  if (
+    typeof sl.totalMinutes !== 'number' ||
+    typeof sl.needMinutes !== 'number' ||
+    typeof sl.efficiencyPercent !== 'number' ||
+    typeof sl.restorativeMinutes !== 'number' ||
+    typeof sl.recommendedBedtime !== 'string' ||
+    !Array.isArray(sl.stages)
+  )
+    return false;
+  if (
+    typeof dc.hasGps !== 'boolean' ||
+    typeof dc.hasEcg !== 'boolean' ||
+    typeof dc.hasTemp !== 'boolean'
+  )
+    return false;
+  return true;
+}
 const score = (value: unknown) =>
   value === null ||
   (typeof value === 'number' &&
@@ -94,6 +134,8 @@ const scoreTemperature = (value: unknown) =>
   value === null || (typeof value === 'number' && Number.isFinite(value));
 
 /** One account/device session: offline restore cannot overwrite a fresh network response. */
+export type ScorePayload = WellnessResponse | DashboardResponse;
+
 export class WellnessScoreSession {
   private disposed = false;
   private fresh = false;
@@ -103,8 +145,8 @@ export class WellnessScoreSession {
       owner: string;
       device: string;
       store?: WellnessScoreStore;
-      fetch: () => Promise<WellnessResponse>;
-      publish: (value: WellnessResponse, cached: boolean) => void;
+      fetch: () => Promise<ScorePayload>;
+      publish: (value: ScorePayload, cached: boolean) => void;
       error: (message: string) => void;
     },
   ) {}
@@ -124,7 +166,7 @@ export class WellnessScoreSession {
         entry.device === this.options.device &&
         typeof entry.savedAt === 'number' &&
         Number.isFinite(entry.savedAt) &&
-        isWellnessResponse(entry.result)
+        (isDashboardResponse(entry.result) || isWellnessResponse(entry.result))
       ) {
         this.options.publish(entry.result, true);
       }
@@ -140,7 +182,7 @@ export class WellnessScoreSession {
       try {
         const result = await this.options.fetch();
         if (this.disposed) return;
-        if (!isWellnessResponse(result))
+        if (!isDashboardResponse(result) && !isWellnessResponse(result))
           throw new Error('The server returned an incomplete score response.');
         this.fresh = true;
         this.options.publish(result, false);
