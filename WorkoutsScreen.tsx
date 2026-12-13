@@ -21,6 +21,7 @@ import {
   sportKey,
   workoutClock,
   workoutMetrics,
+  workoutTitle,
   type SportKey,
 } from './workouts';
 import type { WorkoutController } from './useWorkouts';
@@ -41,6 +42,8 @@ export default function WorkoutsScreen({
     AppState.currentState !== 'background',
   );
   const [finish, setFinish] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
   useEffect(() => {
     const l = AppState.addEventListener('change', value =>
       setForeground(value === 'active'),
@@ -79,29 +82,66 @@ export default function WorkoutsScreen({
   const back = () => {
     c.browse();
     setFinish(false);
+    setConfirmError('');
   };
-  const historyCard = (item: DeviceRecord, index: number) => (
-    <Pressable
-      key={index}
-      accessibilityRole="button"
-      accessibilityLabel={`Open saved ${
-        sportKey(item)
-          ? activityFor(sportKey(item)!).title.toLowerCase()
-          : 'workout'
-      } ${index + 1}`}
-      onPress={() => c.openRecord(item)}
-      style={s.historyRow}
-    >
-      <View style={s.historyCopy}>
-        <Text style={s.smallTitle}>
-          {sportKey(item) ? activityFor(sportKey(item)!).title : 'Workout'}
-        </Text>
-        <Text style={s.caption}>{recordTime(item)}</Text>
-      </View>
-      <Text style={s.historyTime}>{workoutClock(recordedSeconds(item))}</Text>
-      <Text style={s.arrow}>↗</Text>
-    </Pressable>
-  );
+  const relabelChoices = [
+    'Running',
+    'Cycling',
+    'Walking / Cycling',
+    'Outdoor walk',
+    'Active Training',
+    'Fitness',
+  ];
+  const handleConfirmOrRelabel = async (
+    item: DeviceRecord,
+    patch: { sportType?: string; confirmed?: boolean },
+  ) => {
+    setConfirming(true);
+    setConfirmError('');
+    try {
+      await c.confirmOrRelabel(item, patch);
+    } catch (e) {
+      setConfirmError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConfirming(false);
+    }
+  };
+  const historyCard = (item: DeviceRecord, index: number) => {
+    const title = workoutTitle(item);
+    const isAuto = item.source === 'auto_detected';
+    const isUnconfirmed = isAuto && item.confirmed === false;
+    const strain =
+      typeof item.strainScore === 'number'
+        ? `Strain ${item.strainScore.toFixed(1)}`
+        : undefined;
+    return (
+      <Pressable
+        key={index}
+        accessibilityRole="button"
+        accessibilityLabel={`Open saved ${title.toLowerCase()} ${index + 1}`}
+        onPress={() => {
+          setConfirmError('');
+          c.openRecord(item);
+        }}
+        style={s.historyRow}
+      >
+        <View style={s.historyCopy}>
+          <Text style={s.smallTitle}>{title}</Text>
+          <Text style={s.caption}>
+            {recordTime(item)}
+            {strain ? ` · ${strain}` : ''}
+            {isUnconfirmed
+              ? ' · Auto-detected (tap to confirm)'
+              : isAuto
+              ? ' · Auto-detected'
+              : ''}
+          </Text>
+        </View>
+        <Text style={s.historyTime}>{workoutClock(recordedSeconds(item))}</Text>
+        <Text style={s.arrow}>↗</Text>
+      </Pressable>
+    );
+  };
   const history = (key?: SportKey) => {
     const list = c.history?.filter(item => !key || sportKey(item) === key);
     return (
@@ -144,20 +184,41 @@ export default function WorkoutsScreen({
       .filter(Boolean);
     const steps = all.find(metric => metric.key === 'steps')!;
     if (
-      steps.value !== '—' &&
-      key &&
-      ['OUTDOOR_WALK', 'OUTDOOR_RUNNING', 'INDOOR_RUNNING', 'HIKE'].includes(
-        key,
-      )
-    )
+      steps &&
+      (live ||
+        (steps.value !== '—' &&
+          key &&
+          ['OUTDOOR_WALK', 'OUTDOOR_RUNNING', 'INDOOR_RUNNING', 'HIKE'].includes(
+            key,
+          )))
+    ) {
       shown.push(steps);
+    }
+    const strain = all.find(metric => metric.key === 'strain');
+    if (strain && (live || typeof record.strainScore === 'number')) {
+      shown.push(strain);
+    }
+    const speedKmhNum = Number(shown.find(m => m.key === 'speed')?.value);
+    const paceLabel =
+      live && Number.isFinite(speedKmhNum) && speedKmhNum > 0.3
+        ? (() => {
+            const totalSec = Math.round(3600 / speedKmhNum);
+            const mins = Math.floor(totalSec / 60);
+            const secs = totalSec % 60;
+            return `${mins}:${String(secs).padStart(2, '0')} /km`;
+          })()
+        : undefined;
     return (
       <View style={s.grid}>
         {shown.map(metric => (
           <View key={metric.key} style={s.metric}>
             <Text style={s.caption}>{metric.label}</Text>
             <Text style={s.metricValue}>{metric.value}</Text>
-            <Text style={s.unit}>{metric.unit}</Text>
+            <Text style={s.unit}>
+              {metric.key === 'speed' && paceLabel
+                ? `${metric.unit} · ${paceLabel}`
+                : metric.unit}
+            </Text>
           </View>
         ))}
       </View>
@@ -165,6 +226,11 @@ export default function WorkoutsScreen({
   };
   if (c.record) {
     const key = sportKey(c.record);
+    const title = workoutTitle(c.record);
+    const isAuto = c.record.source === 'auto_detected';
+    const isUnconfirmed = isAuto && c.record.confirmed === false;
+    const strainScore =
+      typeof c.record.strainScore === 'number' ? c.record.strainScore : undefined;
     return (
       <View style={s.page}>
         {button('All workouts', back, true, true)}
@@ -177,11 +243,18 @@ export default function WorkoutsScreen({
             ),
           ]}
         >
-          <Text style={s.eyebrow}>SAVED SESSION</Text>
-          <Text style={s.title}>
-            {key ? activityFor(key).title : 'Workout summary'}
+          <Text style={s.eyebrow}>
+            {isUnconfirmed
+              ? 'AUTO-DETECTED · UNCONFIRMED'
+              : isAuto
+              ? 'AUTO-DETECTED · CONFIRMED'
+              : 'SAVED SESSION'}
           </Text>
-          <Text style={s.caption}>{recordTime(c.record)}</Text>
+          <Text style={s.title}>{title}</Text>
+          <Text style={s.caption}>
+            {recordTime(c.record)}
+            {strainScore !== undefined ? ` · Strain ${strainScore.toFixed(1)}` : ''}
+          </Text>
           <WorkoutMotion
             kind={key ? activityFor(key).kind : 'fitness'}
             colors={colors}
@@ -191,6 +264,62 @@ export default function WorkoutsScreen({
           <Text style={s.timer}>{workoutClock(recordedSeconds(c.record))}</Text>
           <Text style={s.caption}>Recorded duration</Text>
         </View>
+        {isAuto && (
+          <View style={s.card}>
+            <Text style={s.smallTitle}>
+              {isUnconfirmed
+                ? 'Confirm or relabel detected activity'
+                : 'Relabel activity type'}
+            </Text>
+            <Text style={s.caption}>
+              Detected from sustained heart-rate and movement blocks.
+            </Text>
+            {!!confirmError && (
+              <Text accessibilityRole="alert" style={s.errorText}>
+                {confirmError}
+              </Text>
+            )}
+            {isUnconfirmed &&
+              button(
+                confirming ? 'Saving…' : `Confirm as ${title}`,
+                () => handleConfirmOrRelabel(c.record!, { confirmed: true }),
+                !confirming,
+              )}
+            <View style={s.chipRow}>
+              {relabelChoices.map(label => {
+                const activeLabel = title === label;
+                return (
+                  <Pressable
+                    key={label}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Label activity as ${label}`}
+                    disabled={confirming}
+                    onPress={() =>
+                      handleConfirmOrRelabel(c.record!, {
+                        sportType: label,
+                        confirmed: true,
+                      })
+                    }
+                    style={[
+                      s.chip,
+                      activeLabel && s.chipActive,
+                      confirming && s.dim,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        s.caption,
+                        activeLabel && s.chipTextActive,
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
         {metricGrid(c.record, false, key)}
         <WorkoutRoute
           key={`${String(c.record.date)}:${String(c.record.crc)}`}
@@ -377,6 +506,17 @@ export default function WorkoutsScreen({
         )}
       </View>
       {metricGrid(session?.data ?? {}, true, activity.key)}
+      {activity.outdoor && (session?.route?.length ?? 0) > 1 && (
+        <WorkoutRoute
+          record={{
+            gpsFormat: true,
+            hasGpsInfo: true,
+            route: session?.route,
+          }}
+          supported={true}
+          colors={colors}
+        />
+      )}
       {activity.outdoor &&
         c.gpsSupported === true &&
         typeof session?.data.gpsSignal === 'string' && (
@@ -617,6 +757,26 @@ const styles = (c: Palette) =>
       color: c.errorText,
       fontSize: 12,
       lineHeight: 19,
+    },
+    chipRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    chip: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.secondary,
+    },
+    chipActive: {
+      borderColor: c.accent,
+    },
+    chipTextActive: {
+      color: c.accent,
+      fontWeight: '700',
     },
     chart: {
       height: 72,

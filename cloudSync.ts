@@ -44,6 +44,23 @@ export type SyncedBandSummary = {
   workoutCount: number;
 };
 
+export type BackendWorkout = {
+  startTime: string;
+  endTime?: string;
+  sportType: string;
+  source: 'manual' | 'band_sport' | 'auto_detected';
+  confirmed: boolean;
+  strainScore?: number;
+  durationSeconds?: number;
+  distanceMeters?: number;
+  calories?: number;
+  steps?: number;
+  avgHeartRateBpm?: number;
+  maxHeartRateBpm?: number;
+  heartRateSamples?: number[];
+  route?: Array<{ latitude: number; longitude: number; minute?: number }>;
+};
+
 export type SyncedBandPayload = {
   bandAddress: string;
   bandName: string;
@@ -303,6 +320,47 @@ export function fetchWellness(
     )}/wellness?timeZone=${encodeURIComponent(timeZone)}`,
     { token },
   );
+}
+export async function fetchBandWorkouts(
+  url: string,
+  token: string,
+  deviceId: string,
+): Promise<BackendWorkout[]> {
+  const res = await requestJson<{ workouts?: BackendWorkout[] }>(
+    url,
+    `/api/bands/${encodeURIComponent(deviceId)}/workouts`,
+    { token },
+  );
+  return Array.isArray(res.workouts) ? res.workouts : [];
+}
+export async function saveManualWorkouts(
+  url: string,
+  token: string,
+  deviceId: string,
+  workouts: Partial<BackendWorkout>[],
+): Promise<BackendWorkout[]> {
+  const res = await requestJson<{ workouts?: BackendWorkout[] }>(
+    url,
+    `/api/bands/${encodeURIComponent(deviceId)}/workouts`,
+    { method: 'POST', token, body: { workouts } },
+  );
+  return Array.isArray(res.workouts) ? res.workouts : [];
+}
+export async function updateBandWorkout(
+  url: string,
+  token: string,
+  deviceId: string,
+  startTime: string,
+  patch: { sportType?: string; confirmed?: boolean },
+): Promise<BackendWorkout> {
+  const res = await requestJson<{ workout: BackendWorkout }>(
+    url,
+    `/api/bands/${encodeURIComponent(deviceId)}/workouts/${encodeURIComponent(
+      startTime,
+    )}`,
+    { method: 'PATCH', token, body: patch },
+  );
+  return res.workout;
 }
 export function confirmCuffCalibration(
   url: string,

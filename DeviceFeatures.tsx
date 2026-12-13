@@ -86,6 +86,7 @@ type Props = {
   onMeasuringChange?: (kind: string) => void;
   onGoalsSaved?: (goals: { steps: number; sleep: number }) => void;
   accountProfile?: UserProfile;
+  cloudAccount?: { backendUrl: string; token: string };
   onProfileSaved?: (profile: UserProfile) => Promise<void> | void;
   callAlerts?: boolean;
   onCallAlertsChange?: (enabled: boolean) => Promise<void> | void;
@@ -153,6 +154,7 @@ export default function DeviceFeatures({
   onMeasuringChange,
   onGoalsSaved,
   accountProfile,
+  cloudAccount,
   onProfileSaved,
   callAlerts = false,
   onCallAlertsChange,
@@ -295,6 +297,7 @@ export default function DeviceFeatures({
   const epoch = useRef(0);
   const allowed = (key: string) => connected && caps[key] === true;
   const locked = !connected || disabled;
+  const workoutBandAddress = connectedAddress ?? settingsKey;
   const workouts = useWorkouts({
     visible: tab === 'Workouts',
     bandKey: settingsKey ?? connectedAddress,
@@ -303,6 +306,14 @@ export default function DeviceFeatures({
     caps,
     run,
     runQuiet,
+    cloud:
+      cloudAccount?.token && workoutBandAddress
+        ? {
+            backendUrl: cloudAccount.backendUrl,
+            token: cloudAccount.token,
+            bandAddress: workoutBandAddress,
+          }
+        : undefined,
   });
   const ecg = useEcg({
     connected,

@@ -1,4 +1,6 @@
 import {
+  applyLiveWorkoutUpdate,
+  applyPhoneGpsLocation,
   applyWorkoutReport,
   elapsedSeconds,
   workoutMetrics,
@@ -157,4 +159,79 @@ test('device run-state overrides command acknowledgments and new sessions clear 
   expect(started.seconds).toBe(0);
   expect(started.data.distance).toBeUndefined();
   expect(started.samples).toEqual([]);
+});
+
+test('applyPhoneGpsLocation and applyLiveWorkoutUpdate fuse phone GPS with BLE heart rate, steps, and live strain', () => {
+  const started = applyWorkoutReport(
+    undefined,
+    { control: 'START' },
+    'OUTDOOR_WALK',
+    1000,
+    'START',
+  )!;
+  const gps1 = applyPhoneGpsLocation(
+    started,
+    { latitude: 25.2000, longitude: 51.5000, speedMps: 1.4, accuracyMeters: 8, timestampMs: 2000 },
+    2000,
+  )!;
+  const gps2 = applyPhoneGpsLocation(
+    gps1,
+    { latitude: 25.2005, longitude: 51.5000, speedMps: 1.6, accuracyMeters: 8, timestampMs: 32000 },
+    32000,
+  )!;
+  expect(gps2.gpsDistanceMeters).toBeGreaterThan(50);
+  expect(gps2.route).toHaveLength(2);
+
+  const live = applyLiveWorkoutUpdate(
+    gps2,
+    {
+      sportType: 'OUTDOOR_WALK',
+      runState: 'RUNNING',
+      durationSeconds: 35,
+      steps: 68,
+      calories: 4.5,
+      heartRateBpm: 124,
+      distanceMeters: 0,
+      speedKmh: 0,
+    },
+    'OUTDOOR_WALK',
+    36000,
+  )!;
+  expect(live.data.stepCount).toBe(68);
+  expect(live.data.heartRate).toBe(124);
+  expect(live.data.distance).toBe(Math.round(gps2.gpsDistanceMeters!));
+  expect((live.strainScore ?? 0) >= 0).toBe(true);
+
+  const metrics = workoutMetrics(live.data, true);
+  expect(metrics.find(m => m.key === 'steps')?.value).toBe('68');
+  expect(metrics.find(m => m.key === 'heart')?.value).toBe('124');
+  expect(metrics.find(m => m.key === 'energy')?.value).toBe('4.5');
+  expect(metrics.find(m => m.key === 'strain')?.value).toBeDefined();
+});
+
+test('applyLiveWorkoutUpdate derives step-based distance and speed for indoor workouts when band distance is zero', () => {
+  const started = applyWorkoutReport(
+    undefined,
+    { control: 'START' },
+    'INDOOR_RUNNING',
+    1000,
+    'START',
+  )!;
+  const live = applyLiveWorkoutUpdate(
+    started,
+    {
+      sportType: 'INDOOR_RUNNING',
+      runState: 'RUNNING',
+      durationSeconds: 60,
+      steps: 160,
+      calories: 12,
+      heartRateBpm: 145,
+      distanceMeters: 0,
+      speedKmh: 0,
+    },
+    'INDOOR_RUNNING',
+    61000,
+  )!;
+  expect(live.data.distance).toBe(152); // 160 * 0.95m
+  expect(Number(live.data.speed)).toBeGreaterThan(8000);
 });

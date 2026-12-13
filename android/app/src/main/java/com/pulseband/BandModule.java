@@ -144,6 +144,21 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   }
 
   @ReactMethod
+  public void stopSensors(boolean includeSport, Promise promise) {
+    manager.stopSensors(includeSport, promise);
+  }
+
+  @ReactMethod
+  public void startLocationWatch(double intervalMs, Promise promise) {
+    manager.startLocationWatch(intervalMs, promise);
+  }
+
+  @ReactMethod
+  public void stopLocationWatch(Promise promise) {
+    manager.stopLocationWatch(promise);
+  }
+
+  @ReactMethod
   public void getRememberedBand(Promise promise) {
     manager.getRememberedBand(promise);
   }
@@ -240,7 +255,7 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
 
   @Override public void onHostResume() { manager.onHostResume(); }
   @Override public void onHostPause() { manager.onHostPause(); }
-  @Override public void onHostDestroy() { manager.onHostPause(); }
+  @Override public void onHostDestroy() { manager.onHostDestroy(); }
   @Override public void invalidate() {
     manager.detach(getReactApplicationContext());
     getReactApplicationContext().removeLifecycleEventListener(this);

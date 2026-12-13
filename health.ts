@@ -5,6 +5,8 @@ export interface DeviceAPI {
   getFeatures(): Promise<Capabilities>;
   deviceCommand(action: string, options: DeviceRecord): Promise<unknown>;
   cancelDeviceMeasurement(): Promise<void>;
+  startLocationWatch?(intervalMs: number): Promise<void>;
+  stopLocationWatch?(): Promise<void>;
 }
 export const measurements = [
   {

@@ -10,6 +10,7 @@ import type { Palette } from './theme';
 import type { WellnessResponse } from './wellnessProtocol';
 import type { DashboardResponse } from './valdusSync';
 import type { UploadStatus } from './wellnessSync';
+import { UnifiedSleepTimeline } from './SleepPresentation';
 import {
   FluidNumber,
   FluidValue,
@@ -207,34 +208,47 @@ export default function WellnessDetails({
         )}
 
         {isSleep && (
-          <View style={card}>
-            <Text style={heading}>Sleep breakdown</Text>
-            <Detail
-              label="Time asleep"
-              value={fmt(dashboard.sleep.totalMinutes)}
-              colors={colors}
-            />
-            <Detail
-              label="Sleep need"
-              value={fmt(dashboard.sleep.needMinutes)}
-              colors={colors}
-            />
-            <Detail
-              label="Sleep efficiency"
-              value={`${dashboard.sleep.efficiencyPercent}%`}
-              colors={colors}
-            />
-            <Detail
-              label="Restorative (Deep + REM)"
-              value={fmt(dashboard.sleep.restorativeMinutes)}
-              colors={colors}
-            />
-            <Detail
-              label="Recommended bedtime"
-              value={dashboard.sleep.recommendedBedtime}
-              colors={colors}
-            />
-          </View>
+          <>
+            <View style={card}>
+              <Text style={heading}>Sleep timeline</Text>
+              <UnifiedSleepTimeline
+                sessions={dashboard.sleep.sessions ?? []}
+                timelineStages={
+                  dashboard.sleep.timelineStages ?? dashboard.sleep.stages
+                }
+                totalAsleepMinutes={dashboard.sleep.totalMinutes}
+                colors={colors}
+              />
+            </View>
+            <View style={card}>
+              <Text style={heading}>Sleep breakdown</Text>
+              <Detail
+                label="Time asleep"
+                value={fmt(dashboard.sleep.totalMinutes)}
+                colors={colors}
+              />
+              <Detail
+                label="Sleep need"
+                value={fmt(dashboard.sleep.needMinutes)}
+                colors={colors}
+              />
+              <Detail
+                label="Sleep efficiency"
+                value={`${dashboard.sleep.efficiencyPercent}%`}
+                colors={colors}
+              />
+              <Detail
+                label="Restorative (Deep + REM)"
+                value={fmt(dashboard.sleep.restorativeMinutes)}
+                colors={colors}
+              />
+              <Detail
+                label="Recommended bedtime"
+                value={dashboard.sleep.recommendedBedtime}
+                colors={colors}
+              />
+            </View>
+          </>
         )}
 
         <View style={card}>

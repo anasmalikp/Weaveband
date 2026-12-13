@@ -7,6 +7,7 @@ import {
   type ValdusNativeBridge,
 } from '../valdusSync';
 import WellnessCard from '../WellnessCard';
+import WellnessDetails from '../WellnessDetails';
 import { darkColors } from '../theme';
 
 test('detectValdusModel distinguishes Vitro, Vigor, and Vanta by name and capabilities', () => {
@@ -141,4 +142,192 @@ test('WellnessCard renders Whoop-style Recovery, Strain, Sleep Coach and gates E
   await act(async () => {
     tree.unmount();
   });
+});
+
+test('runSequentialValdusSync preserves session-scoped sleepSessions from native bridge', async () => {
+  const bridge: ValdusNativeBridge = {
+    authenticateAndGetCapabilities: async () => ({
+      originProtocolVersion: 5,
+      ecg: false,
+      sportModel: true,
+      agps: true,
+    }),
+    enableContinuousTracking: async () => ({ heart5Min: true }),
+    syncRawOriginData: async () => [],
+    syncRawSleepData: async () => [
+      {
+        sessionId: 'band_s1',
+        sessionStartTime: '2026-12-10T01:00:00.000Z',
+        sessionEndTime: '2026-12-10T06:30:00.000Z',
+        intervals: [
+          { startTime: '2026-12-10T01:00:00.000Z', endTime: '2026-12-10T06:30:00.000Z', stage: 'light' },
+        ],
+      },
+      {
+        sessionId: 'band_s2',
+        sessionStartTime: '2026-12-10T14:00:00.000Z',
+        sessionEndTime: '2026-12-10T16:00:00.000Z',
+        intervals: [
+          { startTime: '2026-12-10T14:00:00.000Z', endTime: '2026-12-10T16:00:00.000Z', stage: 'deep' },
+        ],
+      },
+    ],
+    readSportGpsData: async () => [],
+    getLastSyncedTimestamp: async () => '2026-12-10T08:00:00.000Z',
+    setLastSyncedTimestamp: async () => {},
+  };
+
+  let uploaded: Record<string, unknown> = {};
+  await runSequentialValdusSync(bridge, {
+    deviceId: 'AA:BB:CC:DD:EE:02',
+    deviceName: 'Valdus Vigor',
+    now: () => Date.parse('2026-12-10T18:00:00.000Z'),
+    upload: async payload => {
+      uploaded = payload as unknown as Record<string, unknown>;
+    },
+  });
+
+  expect(uploaded.sleepIntervals).toEqual([]);
+  expect(uploaded.sleepSessions).toEqual([
+    {
+      sessionId: 'band_s2',
+      sessionStartTime: '2026-12-10T14:00:00.000Z',
+      sessionEndTime: '2026-12-10T16:00:00.000Z',
+      intervals: [
+        { startTime: '2026-12-10T14:00:00.000Z', endTime: '2026-12-10T16:00:00.000Z', stage: 'deep' },
+      ],
+    },
+  ]);
+});
+
+test('Sleep Coach renders Session 1, Session 2 badges and inter-session awake gap on unified hypnogram', async () => {
+  const dashboard: DashboardResponse = {
+    recovery: {
+      score: 80,
+      zone: 'green',
+      hrvMs: 60,
+      hrvBaselineMs: 55,
+      rhrBpm: 54,
+      rhrBaselineBpm: 55,
+      sleepPerformancePercent: 93,
+      illnessAlert: false,
+      insight: 'Ready',
+    },
+    strain: {
+      score: 11.2,
+      targetRange: [14.0, 17.0],
+      zonesMinutes: { z1: 30, z2: 15, z3: 5, z4: 0, z5: 0 },
+      calories: 1950,
+      insight: 'Light day',
+    },
+    sleep: {
+      totalMinutes: 420,
+      needMinutes: 450,
+      efficiencyPercent: 93,
+      restorativeMinutes: 120,
+      recommendedBedtime: '23:00',
+      sessions: [
+        {
+          sessionId: 's1',
+          label: 'Session 1',
+          startTime: '2026-12-10T01:00:00.000Z',
+          endTime: '2026-12-10T06:30:00.000Z',
+          asleepMinutes: 300,
+          restorativeMinutes: 90,
+        },
+        {
+          sessionId: 's2',
+          label: 'Session 2',
+          startTime: '2026-12-10T14:00:00.000Z',
+          endTime: '2026-12-10T16:00:00.000Z',
+          asleepMinutes: 120,
+          restorativeMinutes: 30,
+        },
+      ],
+      timelineStages: [
+        { startTime: '2026-12-10T01:00:00.000Z', endTime: '2026-12-10T02:30:00.000Z', stage: 'deep', sessionIndex: 1 },
+        { startTime: '2026-12-10T02:30:00.000Z', endTime: '2026-12-10T06:30:00.000Z', stage: 'light', sessionIndex: 1 },
+        { startTime: '2026-12-10T06:30:00.000Z', endTime: '2026-12-10T14:00:00.000Z', stage: 'awake', isInterSessionGap: true },
+        { startTime: '2026-12-10T14:00:00.000Z', endTime: '2026-12-10T16:00:00.000Z', stage: 'rem', sessionIndex: 2 },
+      ],
+      stages: [],
+    },
+    deviceCapabilities: { hasGps: true, hasEcg: false, hasTemp: true },
+  };
+
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(
+      <WellnessDetails
+        page="Sleep score"
+        dashboard={dashboard}
+        status={{ state: 'idle', pending: 0, message: 'Up to date' }}
+        colors={darkColors}
+        refresh={jest.fn()}
+        confirmCalibration={jest.fn()}
+      />,
+    );
+  });
+
+  const byId = (id: string) =>
+    screen.root.findAll(n => n.props.testID === id && typeof n.type === 'string');
+  expect(byId('sleep-session-badge-1')).toHaveLength(1);
+  expect(byId('sleep-session-badge-2')).toHaveLength(1);
+  expect(byId('sleep-combined-total-badge')).toHaveLength(1);
+  expect(byId('sleep-inter-session-gap')).toHaveLength(1);
+  expect(byId('sleep-stage-deep')).toHaveLength(1);
+  expect(byId('sleep-stage-rem')).toHaveLength(1);
+
+  await act(async () => {
+    screen.unmount();
+  });
+});
+
+test('runSequentialValdusSync reads sportSessions for sportModel bands and calls stopSensors on completion', async () => {
+  const stopCalls: boolean[] = [];
+  const bridge: ValdusNativeBridge = {
+    authenticateAndGetCapabilities: async () => ({
+      originProtocolVersion: 5,
+      sportModel: true,
+      workouts: true,
+    }),
+    enableContinuousTracking: async () => ({ heart5Min: true }),
+    syncRawOriginData: async () => [],
+    syncRawSleepData: async () => [],
+    readSportGpsData: async () => [
+      {
+        date: '2026-12-13',
+        startTime: { hour: 10, minute: 15, second: 0 },
+        sportTime: 1200,
+        stepCount: 300,
+        kcals: 185,
+        averRate: 136,
+        sportKey: 'OUTDOOR_RIDING',
+      },
+    ],
+    stopSensors: async includeSport => {
+      stopCalls.push(includeSport);
+    },
+    getLastSyncedTimestamp: async () => '2026-12-12T08:00:00.000Z',
+    setLastSyncedTimestamp: async () => {},
+  };
+
+  let uploaded: any;
+  await runSequentialValdusSync(bridge, {
+    deviceId: 'AA:BB:CC:DD:EE:02',
+    deviceName: 'Valdus Vigor',
+    now: () => Date.parse('2026-12-13T12:00:00.000Z'),
+    upload: async payload => {
+      uploaded = payload;
+    },
+  });
+
+  expect(uploaded.sportSessions).toHaveLength(1);
+  expect(uploaded.sportSessions[0].sportType).toBe('OUTDOOR_RIDING');
+  expect(uploaded.sportSessions[0].durationSeconds).toBe(1200);
+  expect(uploaded.sportSessions[0].steps).toBe(300);
+  expect(uploaded.sportSessions[0].calories).toBe(185);
+  expect(uploaded.sportSessions[0].avgHeartRateBpm).toBe(136);
+  expect(uploaded.sportSessions[0].source).toBe('band_sport');
+  expect(stopCalls).toEqual([false]);
 });

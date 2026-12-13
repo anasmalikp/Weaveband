@@ -73,13 +73,381 @@ export function SleepPreview({
   );
 }
 
+export type UnifiedSessionSummary = {
+  sessionId?: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+  asleepMinutes: number;
+  restorativeMinutes?: number;
+};
+
+export type UnifiedTimelineStage = {
+  startTime: string;
+  endTime: string;
+  stage: SleepStage;
+  minutes?: number;
+  sessionIndex?: number;
+  isInterSessionGap?: boolean;
+};
+
+function formatClockIso(iso: string) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  const h = d.getHours();
+  const m = d.getMinutes();
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+export function UnifiedSleepTimeline({
+  sessions,
+  timelineStages,
+  totalAsleepMinutes,
+  colors,
+}: {
+  sessions: UnifiedSessionSummary[];
+  timelineStages: UnifiedTimelineStage[];
+  totalAsleepMinutes?: number;
+  colors: Palette;
+}) {
+  const validStages = timelineStages
+    .map(item => ({
+      ...item,
+      startMs: Date.parse(item.startTime),
+      endMs: Date.parse(item.endTime),
+    }))
+    .filter(
+      item =>
+        Number.isFinite(item.startMs) &&
+        Number.isFinite(item.endMs) &&
+        item.endMs > item.startMs,
+    )
+    .sort((a, b) => a.startMs - b.startMs);
+
+  const minStartMs = validStages.length
+    ? validStages[0].startMs
+    : sessions.length
+    ? Math.min(...sessions.map(item => Date.parse(item.startTime)))
+    : NaN;
+  const maxEndMs = validStages.length
+    ? Math.max(...validStages.map(item => item.endMs))
+    : sessions.length
+    ? Math.max(...sessions.map(item => Date.parse(item.endTime)))
+    : NaN;
+  const totalSpanMs =
+    Number.isFinite(minStartMs) && Number.isFinite(maxEndMs) && maxEndMs > minStartMs
+      ? maxEndMs - minStartMs
+      : 0;
+  const hasInterSessionGap = validStages.some(item => item.isInterSessionGap);
+
+  const clockAt = (ms: number) => {
+    const d = new Date(ms);
+    const h = d.getHours();
+    const m = d.getMinutes();
+    return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''} ${
+      h < 12 ? 'AM' : 'PM'
+    }`;
+  };
+
+  return (
+    <View testID="sleep-stage-timeline" style={s.section}>
+      {!!sessions.length && (
+        <View style={s.sessionBadgesWrap} testID="sleep-session-badges">
+          {sessions.map((session, idx) => (
+            <View
+              key={session.sessionId ?? `${session.label}-${idx}`}
+              testID={`sleep-session-badge-${idx + 1}`}
+              style={[
+                s.sessionBadge,
+                { backgroundColor: colors.surface, borderColor: colors.divider },
+              ]}
+            >
+              <Text style={[s.sessionBadgeTitle, { color: colors.accent }]}>
+                {session.label} · {formatDuration(session.asleepMinutes)}
+              </Text>
+              <Text style={[s.sessionBadgeTime, { color: colors.caption }]}>
+                {formatClockIso(session.startTime)} –{' '}
+                {formatClockIso(session.endTime)}
+              </Text>
+            </View>
+          ))}
+          {typeof totalAsleepMinutes === 'number' && sessions.length > 1 && (
+            <View
+              testID="sleep-combined-total-badge"
+              style={[
+                s.sessionBadge,
+                { backgroundColor: colors.surface, borderColor: colors.accent },
+              ]}
+            >
+              <Text style={[s.sessionBadgeTitle, { color: colors.text }]}>
+                Total Time asleep
+              </Text>
+              <Text style={[s.sessionBadgeTime, { color: colors.accent }]}>
+                {formatDuration(totalAsleepMinutes)}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
+      <View
+        accessible
+        accessibilityLabel={
+          totalSpanMs > 0
+            ? `Sleep timeline across ${sessions.length || 1} sessions`
+            : 'Sleep-stage timeline unavailable'
+        }
+        style={[
+          s.plot,
+          { borderColor: colors.divider, backgroundColor: colors.background },
+        ]}
+      >
+        {stages.map((stage, index) => (
+          <View
+            key={stage.key}
+            style={[s.lane, { top: index * 58, borderColor: colors.divider }]}
+          >
+            <Text style={[s.laneLabel, { color: colors.caption }]}>
+              {stage.label}
+            </Text>
+          </View>
+        ))}
+        {[0, 1, 2, 3, 4].map(index => (
+          <View
+            key={index}
+            style={[
+              s.gridLine,
+              { left: `${index * 25}%`, borderColor: colors.divider },
+            ]}
+          />
+        ))}
+        {totalSpanMs > 0 &&
+          validStages.map((segment, index) => {
+            const lane = stages.findIndex(stage => stage.key === segment.stage);
+            const safeLane = lane >= 0 ? lane : 0;
+            const previous = validStages[index - 1];
+            const previousLane = previous
+              ? Math.max(
+                  0,
+                  stages.findIndex(stage => stage.key === previous.stage),
+                )
+              : safeLane;
+            const tone = stages[safeLane].color;
+            const leftPct = ((segment.startMs - minStartMs) / totalSpanMs) * 100;
+            const widthPct = ((segment.endMs - segment.startMs) / totalSpanMs) * 100;
+
+            if (segment.isInterSessionGap) {
+              return (
+                <View
+                  key={`gap-${segment.startTime}-${index}`}
+                  testID="sleep-inter-session-gap"
+                  style={[
+                    s.gapBlock,
+                    {
+                      left: `${leftPct}%`,
+                      width: `${Math.max(0.5, widthPct)}%`,
+                      top: safeLane * 58 + 25,
+                      borderColor: tone,
+                      backgroundColor: tone + '22',
+                    },
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[s.gapLabel, { color: colors.caption }]}
+                  >
+                    Awake between sessions
+                  </Text>
+                </View>
+              );
+            }
+
+            return (
+              <React.Fragment key={`${segment.startTime}-${index}`}>
+                {previous && !previous.isInterSessionGap && (
+                  <View
+                    style={[
+                      s.bridge,
+                      {
+                        left: `${leftPct}%`,
+                        top: Math.min(safeLane, previousLane) * 58 + 37,
+                        height: Math.abs(safeLane - previousLane) * 58,
+                        backgroundColor: tone + '40',
+                      },
+                    ]}
+                  />
+                )}
+                <View
+                  testID={`sleep-stage-${segment.stage}`}
+                  style={[
+                    s.stageBlock,
+                    {
+                      left: `${leftPct}%`,
+                      width: `${Math.max(0.4, widthPct)}%`,
+                      top: safeLane * 58 + 25,
+                      backgroundColor: tone,
+                      borderColor: tone + '55',
+                    },
+                  ]}
+                />
+              </React.Fragment>
+            );
+          })}
+        {totalSpanMs === 0 && (
+          <View style={s.chartEmpty}>
+            <Text style={[s.emptyText, { color: colors.caption }]}>
+              Stage timeline not reported by your band
+            </Text>
+          </View>
+        )}
+      </View>
+      {hasInterSessionGap && (
+        <Text style={[s.body, { color: colors.caption }]}>
+          Dashed Awake bar marks time awake between sleep sessions (excluded from
+          sleep efficiency).
+        </Text>
+      )}
+      {totalSpanMs > 0 && (
+        <View style={s.row}>
+          {[0, 1, 2, 3, 4].map(index => (
+            <Text key={index} style={[s.tick, { color: colors.caption }]}>
+              {clockAt(minStartMs + (totalSpanMs * index) / 4)}
+            </Text>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+function recordWindowTimestamps(record: SleepRecord): {
+  startMs: number;
+  endMs: number;
+} | null {
+  const sIso = (record as SleepRecord & { startAtUtc?: string }).startAtUtc;
+  const eIso = (record as SleepRecord & { endAtUtc?: string }).endAtUtc;
+  if (typeof sIso === 'string' && typeof eIso === 'string') {
+    const startMs = Date.parse(sIso);
+    const endMs = Date.parse(eIso);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      return { startMs, endMs };
+    }
+  }
+  if (
+    /^\d{4}-\d{2}-\d{2}$/.test(record.date) &&
+    record.start &&
+    record.end &&
+    /^\d{2}:\d{2}$/.test(record.start) &&
+    /^\d{2}:\d{2}$/.test(record.end)
+  ) {
+    const endMs = Date.parse(`${record.date}T${record.end}:00`);
+    let startMs = Date.parse(`${record.date}T${record.start}:00`);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      if (startMs >= endMs) startMs -= 86400000;
+      return { startMs, endMs };
+    }
+  }
+  return null;
+}
+
+function consolidateDayRecords(records: SleepRecord[]) {
+  const withTimes = records
+    .map(r => ({ record: r, times: recordWindowTimestamps(r) }))
+    .filter(
+      (x): x is { record: SleepRecord; times: { startMs: number; endMs: number } } =>
+        x.times !== null,
+    )
+    .sort((a, b) => a.times.startMs - b.times.startMs);
+
+  const deduped: typeof withTimes = [];
+  for (const item of withTimes) {
+    const overlapIdx = deduped.findIndex(prev => {
+      const overlap = Math.max(
+        0,
+        Math.min(prev.times.endMs, item.times.endMs) -
+          Math.max(prev.times.startMs, item.times.startMs),
+      );
+      const minLen = Math.min(
+        prev.times.endMs - prev.times.startMs,
+        item.times.endMs - item.times.startMs,
+      );
+      return minLen > 0 && overlap / minLen > 0.8;
+    });
+    if (overlapIdx >= 0) {
+      if (
+        (item.record.stageLine?.length ?? 0) >
+        (deduped[overlapIdx].record.stageLine?.length ?? 0)
+      ) {
+        deduped[overlapIdx] = item;
+      }
+    } else {
+      deduped.push(item);
+    }
+  }
+
+  const sessions: UnifiedSessionSummary[] = [];
+  const timelineStages: UnifiedTimelineStage[] = [];
+  for (let idx = 0; idx < deduped.length; idx++) {
+    const { record, times } = deduped[idx];
+    if (idx > 0 && times.startMs > deduped[idx - 1].times.endMs) {
+      timelineStages.push({
+        startTime: new Date(deduped[idx - 1].times.endMs).toISOString(),
+        endTime: new Date(times.startMs).toISOString(),
+        stage: 'awake',
+        isInterSessionGap: true,
+      });
+    }
+    sessions.push({
+      sessionId: record.id,
+      label: `Session ${idx + 1}`,
+      startTime: new Date(times.startMs).toISOString(),
+      endTime: new Date(times.endMs).toISOString(),
+      asleepMinutes: record.totalMinutes,
+    });
+    const segs = sleepSegments(record);
+    if (segs.length) {
+      for (const seg of segs) {
+        timelineStages.push({
+          startTime: new Date(times.startMs + seg.start * 60000).toISOString(),
+          endTime: new Date(
+            Math.min(times.endMs, times.startMs + (seg.start + seg.minutes) * 60000),
+          ).toISOString(),
+          stage: seg.stage,
+          minutes: seg.minutes,
+          sessionIndex: idx + 1,
+        });
+      }
+    }
+  }
+  return { deduped: deduped.map(d => d.record), sessions, timelineStages };
+}
+
 function Timeline({
   record,
+  sameDayRecords,
   colors,
 }: {
   record?: SleepRecord;
+  sameDayRecords?: SleepRecord[];
   colors: Palette;
 }) {
+  const source =
+    sameDayRecords && sameDayRecords.length > 1
+      ? sameDayRecords
+      : record
+      ? [record]
+      : [];
+  const { sessions, timelineStages } = consolidateDayRecords(source);
+  if (sessions.length > 1 || timelineStages.some(t => t.isInterSessionGap)) {
+    return (
+      <UnifiedSleepTimeline
+        sessions={sessions}
+        timelineStages={timelineStages}
+        totalAsleepMinutes={sessions.reduce((s, r) => s + r.asleepMinutes, 0)}
+        colors={colors}
+      />
+    );
+  }
   const segments = sleepSegments(record);
   const duration = segments.reduce((sum, segment) => sum + segment.minutes, 0);
   const start =
@@ -203,19 +571,32 @@ export default function SleepPresentation({
   const [showInfo, setShowInfo] = useState(false);
   const recent = recentSleepRecords(report?.records ?? []);
   const selected = recent.find(record => record.id === selectedId) ?? recent[0];
+  const sameDayRaw = selected
+    ? recent.filter(record => record.date === selected.date)
+    : [];
+  const sameDay = consolidateDayRecords(sameDayRaw).deduped;
   const buckets = sleepPeriodData(recent, period);
   const sessions = buckets.flatMap(bucket => bucket.sessions);
   const days = new Set(sessions.map(record => record.date)).size;
   const windows = sessions.map(sleepWindowMinutes);
+  const sameDayInBed =
+    sameDay.length > 1
+      ? sameDay.reduce(
+          (sum, r) => sum + (sleepWindowMinutes(r) ?? r.totalMinutes),
+          0,
+        )
+      : sleepWindowMinutes(selected);
   const inBed =
     period === 'D'
-      ? sleepWindowMinutes(selected)
+      ? sameDayInBed
       : days && windows.every(value => value !== undefined)
       ? windows.reduce<number>((sum, value) => sum + value!, 0) / days
       : undefined;
   const asleep =
     period === 'D'
-      ? selected?.totalMinutes
+      ? sameDay.length > 1
+        ? sameDay.reduce((sum, r) => sum + r.totalMinutes, 0)
+        : selected?.totalMinutes
       : days
       ? sessions.reduce((sum, record) => sum + record.totalMinutes, 0) / days
       : undefined;
@@ -355,7 +736,7 @@ export default function SleepPresentation({
       )}
       {period === 'D' ? (
         <>
-          <Timeline record={selected} colors={colors} />
+          <Timeline record={selected} sameDayRecords={sameDay} colors={colors} />
           {selected && (
             <>
               <View style={[s.window, { borderColor: colors.divider }]}>
@@ -659,4 +1040,29 @@ const s = StyleSheet.create({
     borderWidth: 1,
     minHeight: 72,
   },
+  sessionBadgesWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  sessionBadge: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 2,
+  },
+  sessionBadgeTitle: { fontSize: 11, fontWeight: '700' },
+  sessionBadgeTime: { fontSize: 11 },
+  gapBlock: {
+    position: 'absolute',
+    height: 25,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+  },
+  gapLabel: { fontSize: 9, fontWeight: '600' },
 });

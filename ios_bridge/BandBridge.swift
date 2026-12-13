@@ -1,13 +1,16 @@
 import Foundation
+import CoreLocation
 import React
 import VeepooBleSDK
 
 /// Serializes all Veepoo iOS SDK BLE operations on a dedicated queue so parallel commands never drop.
 @objc(Band)
-final class BandBridge: RCTEventEmitter {
+final class BandBridge: RCTEventEmitter, CLLocationManagerDelegate {
   private let bleQueue = DispatchQueue(label: "com.pulseband.veepoo.serial")
   private let commandSemaphore = DispatchSemaphore(value: 1)
   private var hasListeners = false
+  private var locationManager: CLLocationManager?
+  private var workoutHeartActive = false
   private let isoFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -16,7 +19,7 @@ final class BandBridge: RCTEventEmitter {
   }()
 
   override static func requiresMainQueueSetup() -> Bool { false }
-  override func supportedEvents() -> [String]! { ["BandEvent"] }
+  override func supportedEvents() -> [String]! { ["BandEvent", "VeepooLiveWorkoutUpdate"] }
   override func startObserving() { hasListeners = true }
   override func stopObserving() { hasListeners = false }
 
@@ -183,22 +186,101 @@ final class BandBridge: RCTEventEmitter {
         return
       }
       let dayCount = max(1, min(7, Int(days)))
-      var intervals: [[String: Any]] = []
+      let deviceId = manager.peripheralModel?.deviceAddress ?? "band"
+      var sessionsById: [String: [String: Any]] = [:]
+      var sessionOrder: [String] = []
       manager.veepooSDKStartReadSleepData(withDay: dayCount) { [weak self] sleepRecords, complete in
         guard let self else { return }
         if let list = sleepRecords as? [[String: Any]] {
           for row in list {
-            if let start = row["startTime"] as? String,
-               let end = row["endTime"] as? String,
-               let stage = row["stage"] as? String {
-              intervals.append(["startTime": start, "endTime": end, "stage": stage])
+            guard let sessionStartTime = row["sleepDownTime"] as? String ?? row["startTime"] as? String,
+                  let sessionEndTime = row["sleepUpTime"] as? String ?? row["endTime"] as? String,
+                  let startDate = self.isoFormatter.date(from: sessionStartTime),
+                  let endDate = self.isoFormatter.date(from: sessionEndTime),
+                  endDate > startDate else {
+              continue
             }
+            let sessionId = "\(deviceId)_\(sessionStartTime)_\(sessionEndTime)"
+            if sessionsById[sessionId] != nil { continue }
+
+            var intervals: [[String: Any]] = []
+            if let sleepLine = row["sleepLine"] as? String, !sleepLine.isEmpty {
+              let precision = (row["isPrecision"] as? Bool) ?? (sleepLine.contains("3") || sleepLine.contains("4"))
+              let stepSec: TimeInterval = precision ? 60 : 300
+              var currentStage: String?
+              var segStart = startDate
+              let chars = Array(sleepLine)
+              for (idx, ch) in chars.enumerated() {
+                let stage: String
+                if precision {
+                  switch ch {
+                  case "0": stage = "deep"
+                  case "1": stage = "light"
+                  case "2": stage = "rem"
+                  default: stage = "awake" // 3 and 4 map to awake
+                  }
+                } else {
+                  switch ch {
+                  case "0": stage = "light"
+                  case "1": stage = "deep"
+                  default: stage = "awake" // 2 maps to awake
+                  }
+                }
+                let t = startDate.addingTimeInterval(Double(idx) * stepSec)
+                if t >= endDate { break }
+                if currentStage == nil {
+                  currentStage = stage
+                  segStart = t
+                } else if currentStage != stage {
+                  intervals.append([
+                    "startTime": self.isoFormatter.string(from: segStart),
+                    "endTime": self.isoFormatter.string(from: min(t, endDate)),
+                    "stage": currentStage!
+                  ])
+                  currentStage = stage
+                  segStart = t
+                }
+              }
+              if let st = currentStage {
+                let segEnd = min(endDate, startDate.addingTimeInterval(Double(chars.count) * stepSec))
+                if segEnd > segStart {
+                  intervals.append([
+                    "startTime": self.isoFormatter.string(from: segStart),
+                    "endTime": self.isoFormatter.string(from: segEnd),
+                    "stage": st
+                  ])
+                }
+              }
+            } else if let rawIntervals = row["intervals"] as? [[String: Any]] {
+              for item in rawIntervals {
+                if let s = item["startTime"] as? String,
+                   let e = item["endTime"] as? String,
+                   let st = item["stage"] as? String {
+                  intervals.append(["startTime": s, "endTime": e, "stage": st])
+                }
+              }
+            } else {
+              intervals.append([
+                "startTime": sessionStartTime,
+                "endTime": sessionEndTime,
+                "stage": "light"
+              ])
+            }
+
+            sessionsById[sessionId] = [
+              "sessionId": sessionId,
+              "sessionStartTime": sessionStartTime,
+              "sessionEndTime": sessionEndTime,
+              "intervals": intervals
+            ]
+            sessionOrder.append(sessionId)
           }
         }
         if complete {
-          self.emitBandEvent(type: "rawSleepData", payload: ["intervals": intervals])
+          let sessions = sessionOrder.compactMap { sessionsById[$0] }
+          self.emitBandEvent(type: "rawSleepData", payload: ["sessions": sessions])
           release()
-          resolve(intervals)
+          resolve(sessions)
         }
       }
     }
@@ -278,5 +360,69 @@ final class BandBridge: RCTEventEmitter {
       UserDefaults.standard.set(isoTimestamp, forKey: key)
     }
     resolve(nil)
+  }
+
+  @objc(startLocationWatch:resolver:rejecter:)
+  func startLocationWatch(
+    _ intervalMs: Double,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async {
+      let mgr = self.locationManager ?? CLLocationManager()
+      mgr.delegate = self
+      mgr.desiredAccuracy = kCLLocationAccuracyBest
+      mgr.distanceFilter = kCLDistanceFilterNone
+      self.locationManager = mgr
+      let status = mgr.authorizationStatus
+      if status == .notDetermined {
+        mgr.requestWhenInUseAuthorization()
+      } else if status == .denied || status == .restricted {
+        reject("PERMISSION", "Location permission denied.", nil)
+        return
+      }
+      mgr.startUpdatingLocation()
+      resolve(nil)
+    }
+  }
+
+  @objc(stopLocationWatch:rejecter:)
+  func stopLocationWatch(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async {
+      self.locationManager?.stopUpdatingLocation()
+      resolve(nil)
+    }
+  }
+
+  @objc(stopSensors:resolver:rejecter:)
+  func stopSensors(
+    _ includeSport: Bool,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    enqueueSerial { release in
+      self.workoutHeartActive = false
+      self.peripheral?.veepooSDKStopDetectHeart()
+      DispatchQueue.main.async {
+        self.locationManager?.stopUpdatingLocation()
+      }
+      release()
+      resolve(nil)
+    }
+  }
+
+  func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+    guard let loc = locations.last else { return }
+    var payload: [String: Any] = [
+      "latitude": loc.coordinate.latitude,
+      "longitude": loc.coordinate.longitude,
+      "timestampMs": loc.timestamp.timeIntervalSince1970 * 1000.0
+    ]
+    if loc.speed >= 0 { payload["speedMps"] = loc.speed }
+    if loc.horizontalAccuracy >= 0 { payload["accuracyMeters"] = loc.horizontalAccuracy }
+    emitBandEvent(type: "gpsLocation", payload: payload)
   }
 }

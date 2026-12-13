@@ -291,9 +291,11 @@ export default function WellnessCard({
               )}
             />
             <Text style={[s.status, { color: colors.caption }]}>
-              {`${fmtMins(dashboard.sleep.totalMinutes)} · Bed ${
-                dashboard.sleep.recommendedBedtime
-              }`}
+              {`${fmtMins(dashboard.sleep.totalMinutes)}${
+                (dashboard.sleep.sessions?.length ?? 0) > 1
+                  ? ` (${dashboard.sleep.sessions!.length} sessions)`
+                  : ''
+              } · Bed ${dashboard.sleep.recommendedBedtime}`}
             </Text>
           </Pressable>
         </View>

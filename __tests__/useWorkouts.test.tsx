@@ -175,3 +175,218 @@ test('a delayed live read cannot overlap another read or resurrect a stopped wor
   expect(controller!.session?.data.distance).toBeUndefined();
   await act(async () => screen.unmount());
 });
+
+test('useWorkouts merges backend auto_detected workouts and supports confirming/relabeling', async () => {
+  NativeModules.Band = api;
+  api.deviceCommand.mockReset().mockResolvedValue([]);
+  const originalFetch = globalThis.fetch;
+  const mockFetch = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          workouts: [
+            {
+              startTime: '2026-12-13T10:00:00.000Z',
+              endTime: '2026-12-13T10:20:00.000Z',
+              sportType: 'Walking / Cycling',
+              source: 'auto_detected',
+              confirmed: false,
+              strainScore: 9.4,
+              durationSeconds: 1200,
+              avgHeartRateBpm: 134,
+            },
+          ],
+        }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          workout: {
+            startTime: '2026-12-13T10:00:00.000Z',
+            endTime: '2026-12-13T10:20:00.000Z',
+            sportType: 'Cycling',
+            source: 'auto_detected',
+            confirmed: true,
+            strainScore: 9.4,
+            durationSeconds: 1200,
+            avgHeartRateBpm: 134,
+          },
+        }),
+    });
+  globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <HarnessWithCloud
+          bandKey="vigor"
+          cloud={{
+            backendUrl: 'https://example.test',
+            token: 'jwt-1',
+            bandAddress: 'AA:BB:CC:DD:EE:01',
+          }}
+        />,
+      );
+    });
+    expect(controller!.history).toHaveLength(1);
+    expect(controller!.history?.[0].source).toBe('auto_detected');
+    expect(controller!.history?.[0].confirmed).toBe(false);
+    expect(controller!.history?.[0].strainScore).toBe(9.4);
+
+    await act(async () => {
+      await controller.confirmOrRelabel(controller!.history![0], {
+        sportType: 'Cycling',
+        confirmed: true,
+      });
+    });
+    expect(controller!.history?.[0].sportType).toBe('Cycling');
+    expect(controller!.history?.[0].confirmed).toBe(true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (screen) await act(async () => screen.unmount());
+  }
+});
+
+function HarnessWithCloud({
+  bandKey,
+  cloud,
+}: {
+  bandKey: string;
+  cloud: { backendUrl: string; token: string; bandAddress: string };
+}) {
+  controller = useWorkouts({
+    bandKey,
+    connected: true,
+    visible: true,
+    disabled: false,
+    caps: { workouts: true, workoutControl: true },
+    run,
+    cloud,
+  });
+  return null;
+}
+
+test('useWorkouts subscribes to VeepooLiveWorkoutUpdate and phone GPS before START and saves route on STOP', async () => {
+  const startWatch = jest.fn(async () => {});
+  const stopWatch = jest.fn(async () => {});
+  NativeModules.Band = {
+    ...api,
+    startLocationWatch: startWatch,
+    stopLocationWatch: stopWatch,
+  };
+  api.deviceCommand.mockReset().mockImplementation(async (_, options) => ({
+    control: options.control,
+    runState: options.control === 'STOP' ? 'FINISHED' : 'RUNNING',
+  }));
+  const originalFetch = globalThis.fetch;
+  const mockFetch = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      text: async () => JSON.stringify({ workouts: [] }),
+    })
+    .mockResolvedValue({
+      ok: true,
+      text: async () => JSON.stringify({ ok: true, saved: 1, workouts: [] }),
+    });
+  globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <HarnessWithCloud
+          bandKey="vitro-live"
+          cloud={{
+            backendUrl: 'https://example.test',
+            token: 'jwt-live',
+            bandAddress: 'AA:BB:CC:DD:EE:09',
+          }}
+        />,
+      );
+    });
+    await act(async () => controller.choose('OUTDOOR_WALK'));
+    await act(async () => controller.control('START'));
+    expect(startWatch).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      DeviceEventEmitter.emit('BandEvent', {
+        type: 'gpsLocation',
+        latitude: 25.2000,
+        longitude: 51.5000,
+        speedMps: 1.5,
+        accuracyMeters: 5,
+        timestampMs: 1000,
+      });
+      DeviceEventEmitter.emit('BandEvent', {
+        type: 'gpsLocation',
+        latitude: 25.2006,
+        longitude: 51.5000,
+        speedMps: 1.5,
+        accuracyMeters: 5,
+        timestampMs: 40000,
+      });
+      DeviceEventEmitter.emit('VeepooLiveWorkoutUpdate', {
+        sportType: 'OUTDOOR_WALK',
+        runState: 'RUNNING',
+        durationSeconds: 45,
+        steps: 85,
+        calories: 5.2,
+        heartRateBpm: 122,
+      });
+    });
+
+    expect(controller!.session?.data.stepCount).toBe(85);
+    expect(controller!.session?.data.heartRate).toBe(122);
+    expect(controller!.session?.route).toHaveLength(2);
+    expect((controller!.session?.gpsDistanceMeters ?? 0) > 60).toBe(true);
+
+    await act(async () => controller.control('STOP'));
+    expect(stopWatch).toHaveBeenCalled();
+    const postCall = mockFetch.mock.calls.find(
+      ([url, init]) => String(url).endsWith('/workouts') && init?.method === 'POST',
+    );
+    expect(postCall).toBeDefined();
+    const body = JSON.parse(String(postCall?.[1]?.body));
+    expect(body.workouts[0].steps).toBe(85);
+    expect(body.workouts[0].route).toHaveLength(2);
+    expect(body.workouts[0].distanceMeters).toBeGreaterThan(60);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (screen) await act(async () => screen.unmount());
+  }
+});
+
+test('START stays running even if legacy SportModelStateData includes DEVICE_FREE or an immediate VeepooLiveWorkoutUpdate arrives', async () => {
+  NativeModules.Band = api;
+  api.deviceCommand.mockReset().mockImplementation(async (_, options) => {
+    if (options.control === 'START') {
+      DeviceEventEmitter.emit('VeepooLiveWorkoutUpdate', {
+        sportType: 'OUTDOOR_WALK',
+        runState: 'RUNNING',
+        durationSeconds: 0,
+        steps: 0,
+      });
+      return {
+        control: 'START',
+        runState: 'RUNNING',
+        oprateStauts: 'OPEN_SUCCESS',
+        deviceStauts: 'DEVICE_FREE',
+      };
+    }
+    return { control: options.control };
+  });
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(<Harness bandKey="legacy-start" visible />);
+  });
+  await act(async () => controller.choose('OUTDOOR_WALK'));
+  await act(async () => controller.control('START'));
+  expect(controller!.session?.phase).toBe('running');
+  expect(controller!.active).toBe(true);
+  await act(async () => screen.unmount());
+});

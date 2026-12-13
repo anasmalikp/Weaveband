@@ -135,6 +135,15 @@ export type WorkoutSession = {
   receivedAt: number;
   seconds: number;
   samples: Array<{ seconds: number; bpm: number }>;
+  route?: RoutePoint[];
+  gpsDistanceMeters?: number;
+  gpsSpeedKmh?: number;
+  lastGpsPoint?: {
+    latitude: number;
+    longitude: number;
+    timestampMs: number;
+  };
+  strainScore?: number;
 };
 export type WorkoutSummary = { title: string; phase: WorkoutPhase };
 export const activityFor = (key: SportKey) =>
@@ -147,6 +156,14 @@ export function sportKey(record: DeviceRecord): SportKey | undefined {
       activity.id === record.sportType ||
       activity.id === record.sportModeType,
   )?.key;
+}
+export function workoutTitle(record: DeviceRecord): string {
+  const key = sportKey(record);
+  if (key) return activityFor(key).title;
+  if (typeof record.sportType === 'string' && record.sportType.trim()) {
+    return record.sportType.trim();
+  }
+  return 'Workout';
 }
 export function numberField(record: DeviceRecord, ...keys: string[]) {
   for (const key of keys) {
@@ -171,7 +188,10 @@ export function hasWorkoutTelemetry(record: DeviceRecord) {
     'pace',
     'speed',
     'stepCount',
-  ].some(key => numberField(record, key) !== undefined);
+  ].some(key => {
+    const val = numberField(record, key);
+    return val !== undefined && val > 0;
+  });
 }
 export function workoutPhase(record: DeviceRecord): WorkoutPhase | undefined {
   const state = record.runState;
@@ -204,8 +224,247 @@ export function workoutClock(seconds?: number) {
 }
 export function recordedSeconds(record: DeviceRecord) {
   const time = numberField(record, 'sportTime');
-  return time ? time : numberField(record, 'sportDuration') ?? time;
+  return time
+    ? time
+    : numberField(record, 'sportDuration', 'durationSeconds') ?? time;
 }
+export function computeLiveWorkoutStrain(
+  samples: Array<{ seconds: number; bpm: number }>,
+  age = 30,
+  male = true,
+  rhrBpm = 60,
+): number {
+  if (!samples.length) return 0;
+  const safeAge = Number.isFinite(age) && age >= 5 && age <= 120 ? age : 30;
+  const maxHr = 208 - 0.7 * safeAge;
+  const restHr = Number.isFinite(rhrBpm) && rhrBpm >= 30 && rhrBpm <= 120 ? rhrBpm : 60;
+  const hrr = Math.max(40, maxHr - restHr);
+  const sexFactor = male === false ? 1.67 : 1.92;
+
+  let trimp = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (!Number.isFinite(s.bpm) || s.bpm <= restHr) continue;
+    const prevSec = i > 0 ? samples[i - 1].seconds : Math.max(0, s.seconds - 5);
+    const dtMin = Math.max(1 / 60, Math.min(2, (s.seconds - prevSec) / 60 || 5 / 60));
+    const ratio = (s.bpm - restHr) / hrr;
+    if (ratio >= 0.4) {
+      const clamped = Math.max(0, Math.min(1.15, ratio));
+      trimp += dtMin * clamped * 0.64 * Math.exp(sexFactor * clamped);
+    }
+  }
+  const raw = trimp > 0 ? 21 * (1 - Math.exp(-trimp / 140)) : 0;
+  return Math.round(Math.max(0, Math.min(21, raw)) * 10) / 10;
+}
+
+export function haversineMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function applyPhoneGpsLocation(
+  previous: WorkoutSession | undefined,
+  gps: {
+    latitude?: unknown;
+    longitude?: unknown;
+    speedMps?: unknown;
+    accuracyMeters?: unknown;
+    timestampMs?: unknown;
+  },
+  now: number,
+): WorkoutSession | undefined {
+  if (!previous || previous.phase !== 'running') return previous;
+  const lat = gps.latitude;
+  const lon = gps.longitude;
+  if (
+    typeof lat !== 'number' ||
+    typeof lon !== 'number' ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon) ||
+    Math.abs(lat) > 90 ||
+    Math.abs(lon) > 180 ||
+    (lat === 0 && lon === 0)
+  ) {
+    return previous;
+  }
+  const accuracy =
+    typeof gps.accuracyMeters === 'number' && Number.isFinite(gps.accuracyMeters)
+      ? gps.accuracyMeters
+      : undefined;
+  if (accuracy !== undefined && accuracy > 65) return previous;
+
+  const ts =
+    typeof gps.timestampMs === 'number' && Number.isFinite(gps.timestampMs)
+      ? gps.timestampMs
+      : now;
+  const elapsed = elapsedSeconds(previous, now);
+  let gpsDistanceMeters = previous.gpsDistanceMeters ?? 0;
+  let deltaMeters = 0;
+  let deltaSec = 1;
+
+  if (previous.lastGpsPoint) {
+    deltaMeters = haversineMeters(
+      previous.lastGpsPoint.latitude,
+      previous.lastGpsPoint.longitude,
+      lat,
+      lon,
+    );
+    deltaSec = Math.max(0.5, (ts - previous.lastGpsPoint.timestampMs) / 1000);
+    // Reject GPS teleport spikes (>100 km/h)
+    if (deltaMeters / deltaSec > 28) return previous;
+    if (deltaMeters >= 1.5) {
+      gpsDistanceMeters += deltaMeters;
+    }
+  }
+
+  const rawSpeedMps =
+    typeof gps.speedMps === 'number' &&
+    Number.isFinite(gps.speedMps) &&
+    gps.speedMps >= 0
+      ? gps.speedMps
+      : undefined;
+  const gpsSpeedKmh =
+    rawSpeedMps !== undefined
+      ? rawSpeedMps * 3.6
+      : previous.lastGpsPoint && deltaMeters >= 1.5
+      ? (deltaMeters / deltaSec) * 3.6
+      : previous.gpsSpeedKmh ?? 0;
+
+  const prevRoute = previous.route ?? [];
+  const shouldAppend = !previous.lastGpsPoint || deltaMeters >= 3;
+  const route = shouldAppend
+    ? [
+        ...prevRoute.slice(-9999),
+        {
+          latitude: lat,
+          longitude: lon,
+          minute: Math.max(0, Math.floor(elapsed / 60)),
+          index: prevRoute.length,
+          breakBefore: prevRoute.length === 0,
+        },
+      ]
+    : prevRoute;
+
+  return {
+    ...previous,
+    route,
+    gpsDistanceMeters,
+    gpsSpeedKmh,
+    lastGpsPoint: { latitude: lat, longitude: lon, timestampMs: ts },
+    data: {
+      ...previous.data,
+      gpsFormat: true,
+      hasGpsInfo: true,
+      route,
+      distance: Math.round(gpsDistanceMeters),
+      speed: Math.round(gpsSpeedKmh * 1000),
+      pace: gpsSpeedKmh > 0.3 ? Math.round(3600 / gpsSpeedKmh) : 0,
+    },
+  };
+}
+
+export function applyLiveWorkoutUpdate(
+  previous: WorkoutSession | undefined,
+  update: DeviceRecord,
+  fallback: SportKey,
+  now: number,
+  profile?: { age?: number; male?: boolean },
+): WorkoutSession | undefined {
+  const mapped: DeviceRecord = { ...update };
+  if (typeof update.durationSeconds === 'number') {
+    mapped.sportDuration = update.durationSeconds;
+  }
+  if (typeof update.steps === 'number') {
+    mapped.stepCount = update.steps;
+  }
+  if (typeof update.heartRateBpm === 'number') {
+    mapped.heartRate = update.heartRateBpm;
+  }
+  if (typeof update.calories === 'number') {
+    // Live protocol stores calories in small calories (1/1000 kcal)
+    mapped.calories = update.calories * 1000;
+  }
+
+  const sport = sportKey(mapped) ?? previous?.sport ?? fallback;
+  const outdoor = activityFor(sport).outdoor;
+  const hasPhoneGps = previous?.gpsDistanceMeters !== undefined;
+
+  if (hasPhoneGps && outdoor) {
+    mapped.distance = Math.round(previous!.gpsDistanceMeters!);
+    const spd = previous?.gpsSpeedKmh ?? 0;
+    mapped.speed = Math.round(spd * 1000);
+    if (spd > 0.3) mapped.pace = Math.round(3600 / spd);
+  } else {
+    let distM =
+      typeof update.distanceMeters === 'number' && update.distanceMeters > 0
+        ? update.distanceMeters
+        : undefined;
+    const stepsVal =
+      typeof update.steps === 'number'
+        ? update.steps
+        : numberField(previous?.data ?? {}, 'stepCount');
+    const durSec =
+      typeof update.durationSeconds === 'number' && update.durationSeconds > 0
+        ? update.durationSeconds
+        : previous
+        ? elapsedSeconds(previous, now)
+        : 0;
+    if ((distM === undefined || distM <= 0) && stepsVal && stepsVal > 0) {
+      const strideM = activityFor(sport).kind === 'run' ? 0.95 : 0.72;
+      distM = stepsVal * strideM;
+    }
+    if (distM !== undefined) mapped.distance = Math.round(distM);
+
+    let speedKmh =
+      typeof update.speedKmh === 'number' && update.speedKmh > 0
+        ? update.speedKmh
+        : undefined;
+    if (speedKmh === undefined && distM !== undefined && distM > 0 && durSec > 2) {
+      speedKmh = (distM / durSec) * 3.6;
+    }
+    if (speedKmh !== undefined) {
+      mapped.speed = Math.round(speedKmh * 1000);
+      if (speedKmh > 0.3) mapped.pace = Math.round(3600 / speedKmh);
+    }
+  }
+
+  const next = applyWorkoutReport(previous, mapped, sport, now);
+  if (!next) return next;
+
+  const strainScore = computeLiveWorkoutStrain(
+    next.samples,
+    profile?.age,
+    profile?.male,
+  );
+  return {
+    ...next,
+    route: previous?.route ?? next.route,
+    gpsDistanceMeters: previous?.gpsDistanceMeters,
+    gpsSpeedKmh: previous?.gpsSpeedKmh,
+    lastGpsPoint: previous?.lastGpsPoint,
+    strainScore,
+    data: {
+      ...next.data,
+      strainScore,
+      ...(previous?.route ? { route: previous.route, gpsFormat: true, hasGpsInfo: true } : {}),
+    },
+  };
+}
+
 export function applyWorkoutReport(
   previous: WorkoutSession | undefined,
   record: DeviceRecord,
@@ -238,13 +497,27 @@ export function applyWorkoutReport(
   const samples = reset ? [] : [...(previous?.samples ?? [])];
   if (bpm && bpm <= 254 && samples.at(-1)?.seconds !== seconds)
     samples.push({ seconds, bpm });
+  const strainScore = reset
+    ? 0
+    : typeof data.strainScore === 'number'
+    ? data.strainScore
+    : computeLiveWorkoutStrain(samples);
   return {
     sport,
     phase,
-    data,
+    data: { ...data, ...(strainScore > 0 ? { strainScore } : {}) },
     seconds,
     receivedAt: now,
     samples: samples.slice(-90),
+    ...(reset
+      ? {}
+      : {
+          route: previous?.route,
+          gpsDistanceMeters: previous?.gpsDistanceMeters,
+          gpsSpeedKmh: previous?.gpsSpeedKmh,
+          lastGpsPoint: previous?.lastGpsPoint,
+        }),
+    strainScore,
   };
 }
 
@@ -264,20 +537,28 @@ export function workoutMetrics(
     : recordedSeconds(record);
   const meters =
     live || record.gpsFormat === true
-      ? numberField(record, 'distance')
-      : undefined;
+      ? numberField(record, 'distance', 'distanceMeters')
+      : numberField(record, 'distanceMeters');
   const calories =
     live || record.gpsFormat === true
       ? numberField(record, 'calories')
       : undefined;
+  const backendKcal =
+    typeof record.source === 'string'
+      ? numberField(record, 'calories')
+      : undefined;
   const kcal =
-    calories === undefined ? numberField(record, 'kcals') : calories / 1000;
+    backendKcal !== undefined
+      ? backendKcal
+      : calories === undefined
+      ? numberField(record, 'kcals')
+      : calories / 1000;
   const average = numberField(record, 'avgHeartRate');
   const heart = live
     ? numberField(record, 'heartRate')
     : average && average <= 254
     ? average
-    : numberField(record, 'averRate');
+    : numberField(record, 'averRate', 'avgHeartRateBpm');
   const directSpeed = live ? numberField(record, 'speed') : undefined;
   const paceParts =
     !live && typeof record.peisuFormat === 'string'
@@ -299,7 +580,11 @@ export function workoutMetrics(
     : pace && pace > 0
     ? 3600000 / pace
     : undefined;
-  const steps = numberField(record, 'stepCount');
+  const steps = numberField(record, 'stepCount', 'steps');
+  const strain =
+    typeof record.strainScore === 'number' && Number.isFinite(record.strainScore)
+      ? record.strainScore
+      : undefined;
   return [
     {
       key: 'duration',
@@ -337,5 +622,15 @@ export function workoutMetrics(
       value: steps === undefined ? '—' : Math.round(steps).toLocaleString(),
       unit: 'steps',
     },
+    ...(live || strain !== undefined
+      ? [
+          {
+            key: 'strain',
+            label: live ? 'Live strain' : 'Strain',
+            value: (strain ?? 0).toFixed(1),
+            unit: '/ 21',
+          },
+        ]
+      : []),
   ];
 }

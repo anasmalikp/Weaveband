@@ -91,6 +91,7 @@ import {
 } from './savedSettings';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AccountModal from './AccountModal';
+import VeepooRawDebugScreen from './VeepooRawDebugScreen';
 import {
   ApiError,
   adoptBandData,
@@ -187,6 +188,7 @@ interface BandAPI extends SyncBand {
   syncRawOriginData?: ValdusNativeBridge['syncRawOriginData'];
   syncRawSleepData?: ValdusNativeBridge['syncRawSleepData'];
   readSportGpsData?: ValdusNativeBridge['readSportGpsData'];
+  stopSensors?: ValdusNativeBridge['stopSensors'];
   startEcgStream?: ValdusNativeBridge['startEcgStream'];
   getLastSyncedTimestamp?: ValdusNativeBridge['getLastSyncedTimestamp'];
   setLastSyncedTimestamp?: ValdusNativeBridge['setLastSyncedTimestamp'];
@@ -224,7 +226,7 @@ async function permissions() {
 }
 function Dashboard() {
   const { s, colors, isDark } = useContext(ThemeContext);
-  type Page = FeaturePage | 'Home' | 'Band' | WellnessPage;
+  type Page = FeaturePage | 'Home' | 'Band' | 'RawDiagnostics' | WellnessPage;
   const [page, setCurrentPage] = useState<Page>('Home');
   const window = useWindowDimensions();
   const [viewportWidth, setViewportWidth] = useState(window.width);
@@ -1113,6 +1115,14 @@ function Dashboard() {
           message: failure instanceof Error ? failure.message : String(failure),
         });
     } finally {
+      if (
+        connectedRef.current &&
+        !latestWorkout.current &&
+        !measurementActive.current &&
+        !advancedActive.current
+      ) {
+        await band.stopSensors?.(false).catch(() => {});
+      }
       if (transfer !== null)
         await band.endBackgroundTransfer?.(transfer).catch(() => {});
     }
@@ -1866,6 +1876,11 @@ function Dashboard() {
                       }
                     />
                   )}
+                  <Button
+                    label="Raw Sensor Diagnostics"
+                    secondary
+                    onPress={() => setPage('RawDiagnostics')}
+                  />
                 </>
               ) : !account?.token ? (
                 <>
@@ -2003,6 +2018,9 @@ function Dashboard() {
             </View>
           </>
         )}
+        {page === 'RawDiagnostics' && (
+          <VeepooRawDebugScreen colors={colors} connected={connected} />
+        )}
         {page === 'Activity' && (
           <ActivityDetails
             activity={activity}
@@ -2034,7 +2052,9 @@ function Dashboard() {
             onRefreshReady={registerRefresh}
             onCancelReady={registerCancel}
             onOpenEcg={() => setPage('ECG')}
-            page={isWellnessPage(page) ? 'Home' : page}
+            page={
+              isWellnessPage(page) || page === 'RawDiagnostics' ? 'Home' : page
+            }
             heartContent={
               <View style={s.healthContent}>
                 <View style={s.row}>
@@ -2116,6 +2136,11 @@ function Dashboard() {
             onMeasuringChange={setAdvancedMeasurement}
             onGoalsSaved={setGoals}
             accountProfile={account?.user.profile}
+            cloudAccount={
+              account?.token
+                ? { backendUrl: account.backendUrl, token: account.token }
+                : undefined
+            }
             onOpenPage={setPage}
             onProfileSaved={async (profile: UserProfile) => {
               const current = accountRef.current;

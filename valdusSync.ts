@@ -16,6 +16,32 @@ export type RawSleepInterval = {
   startTime: string;
   endTime: string;
   stage: RawSleepStage;
+  sessionId?: string;
+};
+
+export type RawSleepSession = {
+  sessionId: string;
+  sessionStartTime: string;
+  sessionEndTime: string;
+  intervals: RawSleepInterval[];
+};
+
+export type DashboardSleepSession = {
+  sessionId: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+  asleepMinutes: number;
+  restorativeMinutes: number;
+};
+
+export type DashboardTimelineStage = {
+  startTime: string;
+  endTime: string;
+  stage: RawSleepStage;
+  minutes?: number;
+  sessionIndex?: number;
+  isInterSessionGap?: boolean;
 };
 
 export type GpsWorkoutPayload = {
@@ -25,7 +51,12 @@ export type GpsWorkoutPayload = {
   durationSeconds?: number;
   distanceMeters?: number;
   calories?: number;
+  steps?: number;
   avgHeartRateBpm?: number;
+  maxHeartRateBpm?: number;
+  source?: 'manual' | 'band_sport' | 'auto_detected';
+  confirmed?: boolean;
+  strainScore?: number;
   heartRateSamples?: number[];
   route?: Array<{ latitude: number; longitude: number; minute?: number }>;
 };
@@ -50,7 +81,9 @@ export type RawSyncUploadPayload = {
   };
   originBlocks: RawOriginBlock[];
   sleepIntervals: RawSleepInterval[];
+  sleepSessions?: RawSleepSession[];
   gpsWorkouts: GpsWorkoutPayload[];
+  sportSessions?: GpsWorkoutPayload[];
   ecgSpotChecks: EcgSpotCheckPayload[];
 };
 
@@ -79,12 +112,9 @@ export type DashboardResponse = {
     efficiencyPercent: number;
     restorativeMinutes: number;
     recommendedBedtime: string;
-    stages: Array<{
-      startTime: string;
-      endTime: string;
-      stage: RawSleepStage;
-      minutes?: number;
-    }>;
+    sessions?: DashboardSleepSession[];
+    timelineStages?: DashboardTimelineStage[];
+    stages: DashboardTimelineStage[];
   };
   deviceCapabilities: {
     hasGps: boolean;
@@ -116,8 +146,9 @@ export interface ValdusNativeBridge {
   authenticateAndGetCapabilities(password: string): Promise<BridgeCapabilities>;
   enableContinuousTracking(): Promise<unknown>;
   syncRawOriginData(days: number): Promise<RawOriginBlock[]>;
-  syncRawSleepData(days: number): Promise<RawSleepInterval[]>;
+  syncRawSleepData(days: number): Promise<RawSleepSession[] | RawSleepInterval[]>;
   readSportGpsData?(): Promise<unknown[]>;
+  stopSensors?(includeSport: boolean): Promise<void>;
   startEcgStream?(): Promise<EcgSpotCheckPayload | null>;
   getLastSyncedTimestamp?(deviceId: string): Promise<string | null>;
   setLastSyncedTimestamp?(deviceId: string, isoTimestamp: string): Promise<void>;
@@ -146,19 +177,46 @@ export function detectValdusModel(
   return 'vitro';
 }
 
+function resolveWorkoutStartIso(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.recordedAtUtc === 'string' && Number.isFinite(Date.parse(raw.recordedAtUtc))) {
+    return new Date(Date.parse(raw.recordedAtUtc)).toISOString();
+  }
+  if (typeof raw.startTime === 'string' && Number.isFinite(Date.parse(raw.startTime))) {
+    return new Date(Date.parse(raw.startTime)).toISOString();
+  }
+  if (raw.startTime && typeof raw.startTime === 'object') {
+    const st = raw.startTime as Record<string, unknown>;
+    const dateStr = typeof raw.date === 'string' ? raw.date.trim() : '';
+    const h = typeof st.hour === 'number' ? st.hour : undefined;
+    const m = typeof st.minute === 'number' ? st.minute : undefined;
+    const s = typeof st.second === 'number' ? st.second : 0;
+    if (dateStr && h !== undefined && m !== undefined) {
+      const hh = String(Math.floor(h)).padStart(2, '0');
+      const mm = String(Math.floor(m)).padStart(2, '0');
+      const ss = String(Math.floor(s)).padStart(2, '0');
+      const parsed = Date.parse(`${dateStr}T${hh}:${mm}:${ss}`);
+      if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+    }
+  }
+  return undefined;
+}
+
 function normalizeWorkoutForUpload(raw: Record<string, unknown>): GpsWorkoutPayload | null {
-  const startTime =
-    typeof raw.recordedAtUtc === 'string'
-      ? raw.recordedAtUtc
-      : typeof raw.startTime === 'string'
-      ? raw.startTime
-      : undefined;
-  if (!startTime || !Number.isFinite(Date.parse(startTime))) return null;
+  const startTime = resolveWorkoutStartIso(raw);
+  if (!startTime) return null;
   const durationSeconds =
     typeof raw.sportDuration === 'number'
       ? raw.sportDuration
+      : typeof raw.sportTime === 'number'
+      ? raw.sportTime
       : typeof raw.durationSeconds === 'number'
       ? raw.durationSeconds
+      : undefined;
+  const endTime =
+    typeof raw.endTime === 'string' && Number.isFinite(Date.parse(raw.endTime))
+      ? new Date(Date.parse(raw.endTime)).toISOString()
+      : durationSeconds !== undefined && durationSeconds > 0
+      ? new Date(Date.parse(startTime) + durationSeconds * 1000).toISOString()
       : undefined;
   const distanceMeters =
     typeof raw.distance === 'number'
@@ -172,10 +230,18 @@ function normalizeWorkoutForUpload(raw: Record<string, unknown>): GpsWorkoutPayl
       : typeof raw.calories === 'number'
       ? raw.calories
       : undefined;
+  const steps =
+    typeof raw.stepCount === 'number'
+      ? raw.stepCount
+      : typeof raw.steps === 'number'
+      ? raw.steps
+      : undefined;
   const avgHeartRateBpm =
-    typeof raw.averRate === 'number'
+    typeof raw.averRate === 'number' && raw.averRate > 0 && raw.averRate < 254
       ? raw.averRate
-      : typeof raw.avgHeartRateBpm === 'number'
+      : typeof raw.avgHeartRate === 'number' && raw.avgHeartRate > 0 && raw.avgHeartRate < 254
+      ? raw.avgHeartRate
+      : typeof raw.avgHeartRateBpm === 'number' && raw.avgHeartRateBpm > 0
       ? raw.avgHeartRateBpm
       : undefined;
   const route = Array.isArray(raw.route)
@@ -187,17 +253,50 @@ function normalizeWorkoutForUpload(raw: Record<string, unknown>): GpsWorkoutPayl
           typeof (p as { longitude?: unknown }).longitude === 'number',
       )
     : undefined;
+  const sportType =
+    typeof raw.sportKey === 'string' && raw.sportKey
+      ? raw.sportKey
+      : typeof raw.sportType === 'string' && raw.sportType
+      ? raw.sportType
+      : 'outdoor';
   return {
     startTime,
-    sportType: typeof raw.sportType === 'string' ? raw.sportType : 'outdoor',
+    ...(endTime ? { endTime } : {}),
+    sportType,
+    source: 'band_sport',
+    confirmed: true,
     ...(durationSeconds !== undefined ? { durationSeconds } : {}),
     ...(distanceMeters !== undefined ? { distanceMeters } : {}),
     ...(calories !== undefined ? { calories } : {}),
-    ...(avgHeartRateBpm !== undefined && avgHeartRateBpm > 0
-      ? { avgHeartRateBpm }
-      : {}),
+    ...(steps !== undefined && steps >= 0 ? { steps } : {}),
+    ...(avgHeartRateBpm !== undefined ? { avgHeartRateBpm } : {}),
     ...(route && route.length ? { route } : {}),
   };
+}
+
+function deduplicateSessionsClient(sessions: RawSleepSession[]): RawSleepSession[] {
+  const deduped: RawSleepSession[] = [];
+  for (const s of sessions) {
+    const sMs = Date.parse(s.sessionStartTime);
+    const eMs = Date.parse(s.sessionEndTime);
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs <= sMs) continue;
+    const dupIdx = deduped.findIndex(prev => {
+      if (prev.sessionId === s.sessionId) return true;
+      const pS = Date.parse(prev.sessionStartTime);
+      const pE = Date.parse(prev.sessionEndTime);
+      const overlap = Math.max(0, Math.min(pE, eMs) - Math.max(pS, sMs));
+      const minLen = Math.min(pE - pS, eMs - sMs);
+      return minLen > 0 && overlap / minLen > 0.8;
+    });
+    if (dupIdx >= 0) {
+      if (s.intervals.length >= deduped[dupIdx].intervals.length) {
+        deduped[dupIdx] = s;
+      }
+    } else {
+      deduped.push(s);
+    }
+  }
+  return deduped;
 }
 
 export async function runSequentialValdusSync(
@@ -232,9 +331,14 @@ export async function runSequentialValdusSync(
   const rawOrigin = await bridge.syncRawOriginData(days);
   const rawSleep = await bridge.syncRawSleepData(days);
 
-  // 4. Extract GPS workouts only for Vigor
+  // 4. Extract onboard flash sport sessions (readSportModelOrigin) whenever sportModel is supported or on Vigor
   let rawWorkouts: GpsWorkoutPayload[] = [];
-  if (deviceModel === 'vigor' && bridge.readSportGpsData) {
+  const shouldReadSportOrigin =
+    Boolean(bridge.readSportGpsData) &&
+    (deviceModel === 'vigor' ||
+      capabilities?.sportModel === true ||
+      capabilities?.workouts === true);
+  if (shouldReadSportOrigin && bridge.readSportGpsData) {
     const items = await bridge.readSportGpsData();
     rawWorkouts = (Array.isArray(items) ? items : [])
       .map(item =>
@@ -270,13 +374,33 @@ export async function runSequentialValdusSync(
     capabilities?.workoutGps === true ||
     capabilities?.sportModel === true;
 
-  const sleepIntervals = (Array.isArray(rawSleep) ? rawSleep : []).filter(
-    interval => isNewer(interval.endTime),
+  const rawSleepList = Array.isArray(rawSleep) ? rawSleep : [];
+  const isSessionArray = rawSleepList.some(
+    item =>
+      !!item &&
+      typeof item === 'object' &&
+      'sessionStartTime' in item &&
+      'sessionEndTime' in item,
   );
 
+  const sleepSessions: RawSleepSession[] = isSessionArray
+    ? deduplicateSessionsClient(
+        (rawSleepList as RawSleepSession[]).filter(session =>
+          isNewer(session.sessionEndTime),
+        ),
+      )
+    : [];
+
+  const sleepIntervals: RawSleepInterval[] = !isSessionArray
+    ? (rawSleepList as RawSleepInterval[]).filter(interval =>
+        isNewer(interval.endTime),
+      )
+    : [];
+
+  const sportSessions = rawWorkouts.filter(w => isNewer(w.endTime ?? w.startTime));
   const gpsWorkouts =
     deviceModel === 'vigor'
-      ? rawWorkouts.filter(w => isNewer(w.startTime))
+      ? sportSessions
       : [];
 
   const ecgSpotChecks =
@@ -291,12 +415,18 @@ export async function runSequentialValdusSync(
     deviceCapabilities: { hasGps, hasEcg, hasTemp },
     originBlocks,
     sleepIntervals,
+    ...(sleepSessions.length ? { sleepSessions } : {}),
     gpsWorkouts,
+    ...(sportSessions.length ? { sportSessions } : {}),
     ecgSpotChecks,
   };
 
-  await options.upload(payload);
-  await bridge.setLastSyncedTimestamp?.(options.deviceId, syncTimestamp);
+  try {
+    await options.upload(payload);
+    await bridge.setLastSyncedTimestamp?.(options.deviceId, syncTimestamp);
+  } finally {
+    await bridge.stopSensors?.(false).catch(() => {});
+  }
 
   return { payload, capabilities };
 }

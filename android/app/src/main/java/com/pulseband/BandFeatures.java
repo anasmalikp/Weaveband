@@ -67,6 +67,109 @@ final class BandFeatures {
     }
   }
 
+  boolean supportsSportStatus() {
+    return support != null && support.isSupportSportStatus();
+  }
+
+  String resolveDeviceModel(String deviceName) {
+    String lower = deviceName == null ? "" : deviceName.toLowerCase(Locale.US);
+    if (lower.contains("vigor")) return "vigor";
+    if (lower.contains("vanta")) return "vanta";
+    if (lower.contains("vitro")) return "vitro";
+    if (support != null) {
+      boolean hasEcg = support.isSupportECG();
+      boolean hasTemp = support.isSupportReadTempture();
+      boolean hasGps = support.isSupoortAGPS() || Boolean.TRUE.equals(workoutGps)
+          || (support.isSupportSportModel() && !hasEcg && !hasTemp);
+      if (hasGps && !hasEcg) return "vigor";
+    }
+    return "vitro";
+  }
+
+  void stopSportModel(String sportName, IntConsumer done) {
+    if (sdk == null || support == null) {
+      done.accept(Code.REQUEST_SUCCESS);
+      return;
+    }
+    java.util.concurrent.atomic.AtomicBoolean finished =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    Runnable completeSuccess =
+        () -> {
+          if (finished.compareAndSet(false, true)) done.accept(Code.REQUEST_SUCCESS);
+        };
+    Runnable timeout =
+        () -> {
+          if (finished.compareAndSet(false, true)) done.accept(-1);
+        };
+    handler.postDelayed(timeout, 1500);
+    try {
+      if (support.isSupportSportStatus()) {
+        ESportType type = ESportType.OUTDOOR_RUNNING;
+        if (sportName != null && !sportName.isEmpty()) {
+          try {
+            type = ESportType.valueOf(sportName);
+          } catch (IllegalArgumentException ignored) {
+          }
+        }
+        ISportControlOptListener l =
+            listener(
+                ISportControlOptListener.class,
+                (name, args) ->
+                    handler.post(
+                        () -> {
+                          handler.removeCallbacks(timeout);
+                          if (name.equals("onSportControlOptFail")) {
+                            if (finished.compareAndSet(false, true)) done.accept(-1);
+                          } else {
+                            completeSuccess.run();
+                          }
+                        }));
+        sdk.setSportControlInfo(
+            code ->
+                handler.post(
+                    () -> {
+                      if (code != Code.REQUEST_SUCCESS) {
+                        handler.removeCallbacks(timeout);
+                        if (finished.compareAndSet(false, true)) done.accept(code);
+                      }
+                    }),
+            ESportControlType.STOP,
+            type,
+            l);
+      } else if (support.isSupportAppOpenSport()) {
+        ISportModelStateListener l =
+            listener(
+                ISportModelStateListener.class,
+                (name, args) ->
+                    handler.post(
+                        () -> {
+                          handler.removeCallbacks(timeout);
+                          if (name.toLowerCase(Locale.US).contains("fail")) {
+                            if (finished.compareAndSet(false, true)) done.accept(-1);
+                          } else {
+                            completeSuccess.run();
+                          }
+                        }));
+        sdk.stopSportModel(
+            code ->
+                handler.post(
+                    () -> {
+                      if (code != Code.REQUEST_SUCCESS) {
+                        handler.removeCallbacks(timeout);
+                        if (finished.compareAndSet(false, true)) done.accept(code);
+                      }
+                    }),
+            l);
+      } else {
+        handler.removeCallbacks(timeout);
+        completeSuccess.run();
+      }
+    } catch (Exception | LinkageError e) {
+      handler.removeCallbacks(timeout);
+      if (finished.compareAndSet(false, true)) done.accept(-1);
+    }
+  }
+
   void reset() {
     epoch++;
     attached = false;
@@ -173,15 +276,31 @@ final class BandFeatures {
             (name, args) ->
                 report.accept("buttonEvent", Collections.singletonMap("action", name))));
     // Listener registration is local. Capability packets can arrive after attach().
-    sdk.setSportControlReportListener(data -> report.accept("workout", data));
-    sdk.setNewSportDataReportListener(listener(ISportModelStateListener.class, (name, args) -> {
-        if (name.equals("onSportModelStateChange") && args.length > 0) report.accept("workout", args[0]);
-        else if (name.equals("onSportStopped")) {
-          SportModelStateData stopped = new SportModelStateData();
-          stopped.setOprateStauts(ECheckWear.CLOSE_SUCCESS);
-          report.accept("workout", stopped);
-        }
-      }));
+    sdk.setSportControlReportListener(
+        data -> {
+          android.util.Log.i(
+              "PulseBand",
+              "Unsolicited sportControl packet: " + (data == null ? "null" : data.toString()));
+          report.accept("workout", data);
+        });
+    sdk.setNewSportDataReportListener(
+        listener(
+            ISportModelStateListener.class,
+            (name, args) -> {
+              android.util.Log.i(
+                  "PulseBand",
+                  "Unsolicited sportState packet: method="
+                      + name
+                      + " payload="
+                      + (args.length > 0 && args[0] != null ? args[0].toString() : "none"));
+              if (name.equals("onSportModelStateChange") && args.length > 0)
+                report.accept("workout", args[0]);
+              else if (name.equals("onSportStopped")) {
+                SportModelStateData stopped = new SportModelStateData();
+                stopped.setOprateStauts(ECheckWear.CLOSE_SUCCESS);
+                report.accept("workout", stopped);
+              }
+            }));
     if (support.isSupportRemindEvent())
       sdk.setReminderEventReportListener(
           listener(
@@ -1047,21 +1166,51 @@ final class BandFeatures {
                         WritableMap record = snapshot(args[0]);
                         record.putBoolean(
                             "gpsFormat", name.equals("onGPSWatchSportModeHeadChange"));
+                        String headDate;
+                        TimeData headStart;
+                        int sportId;
                         if (name.equals("onGPSWatchSportModeHeadChange")) {
                           workoutGps = true;
                           SportModelGPSWatchOriginHeadData head = (SportModelGPSWatchOriginHeadData) args[0];
-                          String key = workoutKey(head.getDate(), head.getStartTime(), head.getCrc());
+                          headDate = head.getDate();
+                          headStart = head.getStartTime();
+                          sportId = head.getSportType();
+                          String key = workoutKey(headDate, headStart, head.getCrc());
                           if (key != null) gpsHeaders.put(key, record);
+                        } else {
+                          SportModelOriginHeadData head = (SportModelOriginHeadData) args[0];
+                          headDate = head.getDate();
+                          headStart = head.getStartTime();
+                          sportId = head.getSportType();
                         }
-                        int sportId =
-                            name.equals("onGPSWatchSportModeHeadChange")
-                                ? ((SportModelGPSWatchOriginHeadData) args[0]).getSportType()
-                                : ((SportModelOriginHeadData) args[0]).getSportType();
+                        stampWorkoutTime(record, headDate, headStart);
                         ESportType sportType = ESportType.getSportType(sportId);
                         if (sportType != null) record.putString("sportKey", sportType.name());
                         result.add(record);
                       }
                     })));
+  }
+
+  private static void stampWorkoutTime(WritableMap record, String date, TimeData start) {
+    if (start != null && start.getYear() > 0) {
+      RecordedTime.local(record, start);
+    }
+    if (!record.hasKey("recordedAtUtc") && date != null && !date.isEmpty() && start != null) {
+      try {
+        String clock =
+            String.format(
+                Locale.US, "%02d:%02d:%02d", start.getHour(), start.getMinute(), start.getSecond());
+        java.text.SimpleDateFormat format =
+            new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+        format.setLenient(false);
+        Date parsed = format.parse(date + " " + clock);
+        if (parsed != null) {
+          RecordedTime.epoch(record, parsed.getTime(), "phone-zone-at-receipt");
+          record.putString("sourceLocal", date + " " + clock);
+        }
+      } catch (Exception ignored) {
+      }
+    }
   }
 
   private static String workoutKey(String date, TimeData start, int crc) {
@@ -1086,6 +1235,13 @@ final class BandFeatures {
                           WritableMap m = Arguments.createMap();
                           m.putString("control", control);
                           m.putString("sportType", type.name());
+                          if ("START".equals(control) || "RESUME".equals(control)) {
+                            m.putString("runState", "RUNNING");
+                          } else if ("PAUSE".equals(control)) {
+                            m.putString("runState", "PAUSED");
+                          } else if ("STOP".equals(control)) {
+                            m.putString("runState", "FINISHED");
+                          }
                           r.resolve(m);
                         }
                         if (name.equals("onSportControlDataChange")) r.resolve(snapshot(args[0]));
@@ -1094,31 +1250,88 @@ final class BandFeatures {
       else sdk.setSportControlInfo(r::write, ESportControlType.valueOf(control), type, l);
     } else {
       require(support.isSupportAppOpenSport());
-      ISportModelStateListener l =
+      final int callEpoch = epoch;
+      final boolean[] retriedAfterReset = {false};
+      final ISportModelStateListener[] holder = new ISportModelStateListener[1];
+      holder[0] =
           listener(
               ISportModelStateListener.class,
               (name, args) ->
-                  r.post(
+                  handler.post(
                       () -> {
+                        if (!r.current()) {
+                          // Preserve unsolicited updates after this command resolves, since SDK keeps a single listener.
+                          if (callEpoch == epoch) {
+                            if (name.equals("onSportModelStateChange") && args.length > 0) {
+                              WritableMap ev = Arguments.createMap();
+                              ev.putString("kind", "workout");
+                              ev.putMap("data", snapshot(args[0]));
+                              emit.accept("deviceFeature", ev);
+                            } else if (name.equals("onSportStopped")) {
+                              SportModelStateData stopped = new SportModelStateData();
+                              stopped.setOprateStauts(ECheckWear.CLOSE_SUCCESS);
+                              WritableMap ev = Arguments.createMap();
+                              ev.putString("kind", "workout");
+                              ev.putMap("data", snapshot(stopped));
+                              emit.accept("deviceFeature", ev);
+                            }
+                          }
+                          return;
+                        }
                         if (name.equals("onSportModelStateChange")) {
                           SportModelStateData data = (SportModelStateData) args[0];
                           String status = String.valueOf(data.getOprateStauts());
-                          if (status.endsWith("FAIL"))
+                          if ("START".equals(control)
+                              && status.endsWith("FAIL")
+                              && data.getDeviceStauts() == ESportModelStateStauts.DEVICE_HAD_START_BEFORE
+                              && !retriedAfterReset[0]) {
+                            retriedAfterReset[0] = true;
+                            sdk.stopSportModel(
+                                code -> {},
+                                listener(
+                                    ISportModelStateListener.class,
+                                    (sName, sArgs) ->
+                                        r.post(
+                                            () -> {
+                                              if (support.isSupportMultSportModel())
+                                                sdk.startMultSportModel(r::write, holder[0], type);
+                                              else sdk.startSportModel(r::write, holder[0]);
+                                            })));
+                            return;
+                          }
+                          if (status.endsWith("FAIL")) {
                             r.reject("Workout control was rejected by the band.");
-                          else r.resolve(snapshot(data));
+                            return;
+                          }
+                          WritableMap m = snapshot(data);
+                          m.putString("control", control);
+                          m.putString("sportType", type.name());
+                          if ("START".equals(control) || "RESUME".equals(control)) {
+                            m.putString("runState", "RUNNING");
+                          } else if ("STOP".equals(control) || "CLOSE_SUCCESS".equals(status)) {
+                            m.putString("runState", "FINISHED");
+                          }
+                          r.resolve(m);
                         } else if (name.equals("onSportStopped")) {
                           WritableMap data = Arguments.createMap();
                           data.putBoolean("stopped", true);
+                          data.putString("runState", "FINISHED");
                           data.putString("sportType", type.name());
                           r.resolve(data);
-                        } else if (name.toLowerCase(Locale.US).contains("fail"))
+                        } else if (name.toLowerCase(Locale.US).contains("fail")) {
                           r.reject("Workout control was rejected by the band.");
+                        }
                       }));
-      if (control.equals("START")) sdk.startMultSportModel(r::write, l, type);
-      else if (control.equals("STOP")) sdk.stopSportModel(r::write, l);
-      else if (control.equals("READ")) sdk.readSportModelState(r::write, l);
-      else
+      if (control.equals("START")) {
+        if (support.isSupportMultSportModel()) sdk.startMultSportModel(r::write, holder[0], type);
+        else sdk.startSportModel(r::write, holder[0]);
+      } else if (control.equals("STOP")) {
+        sdk.stopSportModel(r::write, holder[0]);
+      } else if (control.equals("READ")) {
+        sdk.readSportModelState(r::write, holder[0]);
+      } else {
         throw new IllegalArgumentException("Pause and resume are not supported by this firmware.");
+      }
     }
   }
 
