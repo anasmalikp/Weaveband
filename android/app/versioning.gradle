@@ -22,7 +22,15 @@ try {
         def name = requested.tokenize(':').last()
         name ==~ /(?i)((assemble|bundle|install)([A-Z].*)?|build|package(Debug|Release))/
     }
-    if (buildsApk && !gradle.startParameter.dryRun) {
+    // CI reserves a separate range without committing counters back to Git.
+    def ciVersion = System.getenv('WEAVEBAND_CI_VERSION')
+    if (ciVersion) {
+        if (!(ciVersion ==~ /\d+/) || ciVersion.toLong() <= code || ciVersion.toLong() >= 2100000000) {
+            throw new GradleException('WEAVEBAND_CI_VERSION must exceed the tracked versionCode and remain below 2100000000.')
+        }
+        number = Integer.parseInt(ciVersion)
+        code = number
+    } else if (buildsApk && !gradle.startParameter.dryRun) {
         number++
         code++
         values.setProperty('buildNumber', number.toString())

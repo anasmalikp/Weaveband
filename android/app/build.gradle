@@ -74,6 +74,11 @@ def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
 apply from: 'versioning.gradle'
 
+def releaseStore = System.getenv('WEAVEBAND_RELEASE_STORE_FILE')
+if (releaseStore && ['WEAVEBAND_RELEASE_STORE_PASSWORD', 'WEAVEBAND_RELEASE_KEY_ALIAS', 'WEAVEBAND_RELEASE_KEY_PASSWORD'].any { !System.getenv(it) }) {
+    throw new GradleException('All Weave Band release signing credentials must be configured together.')
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -97,6 +102,14 @@ android {
         versionName project.ext.pulseVersionName
     }
     signingConfigs {
+        if (releaseStore) {
+            release {
+                storeFile file(releaseStore)
+                storePassword System.getenv('WEAVEBAND_RELEASE_STORE_PASSWORD')
+                keyAlias System.getenv('WEAVEBAND_RELEASE_KEY_ALIAS')
+                keyPassword System.getenv('WEAVEBAND_RELEASE_KEY_PASSWORD')
+            }
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -109,9 +122,8 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Preserve existing installations unless a private release key is supplied.
+            signingConfig releaseStore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"

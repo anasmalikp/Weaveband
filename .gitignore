@@ -81,3 +81,4 @@ package/
 artifacts/*.apk
 android/.version.lock
 android/version.properties.tmp
+release/

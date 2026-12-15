@@ -1,0 +1,89 @@
+name: Android APK release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Finish a publication before starting the next build; avoid partial releases.
+concurrency:
+  group: android-main-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Install dependencies and check TypeScript
+        run: |
+          npm ci
+          npm run typecheck
+          node --test scripts/release-tools.test.cjs
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006'
+      - name: Reserve CI version
+        run: |
+          # Each retry gets a higher code. Local version.properties stays untouched.
+          test "$GITHUB_RUN_ATTEMPT" -lt 100
+          echo "WEAVEBAND_CI_VERSION=$((1000000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
+      - name: Prepare signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          node scripts/prepare-release-signing.cjs
+      - name: Build phone APKs
+        env:
+          WEAVEBAND_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          WEAVEBAND_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          WEAVEBAND_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          bash android/gradlew -p android :app:assembleRelease \
+            --no-daemon --console=plain --no-configuration-cache \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a -PphoneApkSplits=true
+      - name: Verify APK signatures and prepare release files
+        run: |
+          for apk in android/app/build/outputs/apk/release/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          done
+          node scripts/package-release.cjs
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="android-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          # Draft first, so /releases/latest only changes after assets are uploaded.
+          gh release create "$tag" release/* --target "$GITHUB_SHA" \
+            --title "Weave Band build ${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
+            --notes-file release/RELEASE_NOTES.md --draft
+          gh release edit "$tag" --draft=false --latest
+          echo "### Android release" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/WeaveBand-latest.apk" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/weaveband-release.keystore"
