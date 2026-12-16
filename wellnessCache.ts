@@ -13,7 +13,9 @@ export interface WellnessScoreStore {
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
-export function isDashboardResponse(value: unknown): value is DashboardResponse {
+export function isDashboardResponse(
+  value: unknown,
+): value is DashboardResponse {
   if (!record(value)) return false;
   const r = value.recovery,
     st = value.strain,
@@ -21,14 +23,20 @@ export function isDashboardResponse(value: unknown): value is DashboardResponse 
     dc = value.deviceCapabilities;
   if (!record(r) || !record(st) || !record(sl) || !record(dc)) return false;
   if (
-    typeof r.score !== 'number' ||
-    !['green', 'yellow', 'red'].includes(String(r.zone)) ||
+    !score(r.score) ||
+    !['green', 'yellow', 'red', 'unknown'].includes(String(r.zone)) ||
     typeof r.illnessAlert !== 'boolean' ||
     typeof r.insight !== 'string'
   )
     return false;
   if (
-    typeof st.score !== 'number' ||
+    !(
+      st.score === null ||
+      (typeof st.score === 'number' &&
+        Number.isFinite(st.score) &&
+        st.score >= 0 &&
+        st.score <= 21)
+    ) ||
     !Array.isArray(st.targetRange) ||
     !record(st.zonesMinutes) ||
     typeof st.calories !== 'number'

@@ -80,21 +80,26 @@ export default function WellnessDetails({
       return `${Math.floor(m / 60)}h ${m % 60}m`;
     };
     const sleepPerf =
-      dashboard.sleep.needMinutes > 0
-        ? Math.min(
-            100,
-            Math.round(
-              (dashboard.sleep.totalMinutes / dashboard.sleep.needMinutes) *
+      dashboard.sleep.available === false
+        ? null
+        : dashboard.sleep.performancePercent ??
+          (dashboard.sleep.needMinutes > 0
+            ? Math.min(
                 100,
-            ),
-          )
-        : 0;
+                Math.round(
+                  (dashboard.sleep.totalMinutes / dashboard.sleep.needMinutes) *
+                    100,
+                ),
+              )
+            : 0);
     const isStrain = page === 'Stress score';
     const isSleep = page === 'Sleep score';
     const heroScore = isSleep
       ? sleepPerf
       : isStrain
-      ? Math.round((dashboard.strain.score / 21) * 100)
+      ? dashboard.strain.score === null
+        ? null
+        : Math.round((dashboard.strain.score / 21) * 100)
       : dashboard.recovery.score;
     const heroColor = isSleep
       ? '#5E8BFF'
@@ -119,7 +124,7 @@ export default function WellnessDetails({
           {isStrain ? (
             <View style={s.strainHero}>
               <Text style={[s.strainHeroScore, { color: colors.text }]}>
-                {dashboard.strain.score.toFixed(1)}
+                {dashboard.strain.score?.toFixed(1) ?? '—'}
               </Text>
               <Text style={body}>out of 21.0</Text>
             </View>
@@ -135,12 +140,21 @@ export default function WellnessDetails({
             {isStrain
               ? dashboard.strain.insight
               : isSleep
-              ? `Recommended bedtime ${dashboard.sleep.recommendedBedtime} to meet ${fmt(
-                  dashboard.sleep.needMinutes,
-                )} sleep need.`
+              ? `Recommended bedtime ${
+                  dashboard.sleep.recommendedBedtime
+                } to meet ${fmt(dashboard.sleep.needMinutes)} sleep need.`
               : dashboard.recovery.insight}
           </Text>
         </View>
+
+        <Text style={body}>
+          Wellness estimate based on recorded band data. Missing samples can
+          underestimate strain; sleep need and recovery are not clinically
+          validated scores.
+          {dashboard.strain.observedMinutes !== undefined
+            ? ` Recorded heart-rate coverage: ${dashboard.strain.observedMinutes} minutes.`
+            : ''}
+        </Text>
 
         {!isStrain && !isSleep && (
           <View style={card}>
@@ -151,17 +165,33 @@ export default function WellnessDetails({
               colors={colors}
             />
             <Detail
-              label="Overnight HRV"
-              value={`${Math.round(dashboard.recovery.hrvMs)} ms (baseline ${Math.round(
-                dashboard.recovery.hrvBaselineMs,
-              )} ms)`}
+              label={
+                dashboard.recovery.hrvUnit === 'ms'
+                  ? 'Overnight HRV'
+                  : 'Overnight HRV (SDK index)'
+              }
+              value={`${
+                dashboard.recovery.hrvMs === null
+                  ? '—'
+                  : Math.round(dashboard.recovery.hrvMs)
+              }${dashboard.recovery.hrvUnit === 'ms' ? ' ms' : ''} (baseline ${
+                dashboard.recovery.hrvBaselineMs === null
+                  ? '—'
+                  : Math.round(dashboard.recovery.hrvBaselineMs)
+              })`}
               colors={colors}
             />
             <Detail
               label="Resting heart rate"
-              value={`${Math.round(dashboard.recovery.rhrBpm)} bpm (baseline ${Math.round(
-                dashboard.recovery.rhrBaselineBpm,
-              )} bpm)`}
+              value={`${
+                dashboard.recovery.rhrBpm === null
+                  ? '—'
+                  : Math.round(dashboard.recovery.rhrBpm)
+              } bpm (baseline ${
+                dashboard.recovery.rhrBaselineBpm === null
+                  ? '—'
+                  : Math.round(dashboard.recovery.rhrBaselineBpm)
+              } bpm)`}
               colors={colors}
             />
             <Detail
@@ -171,8 +201,8 @@ export default function WellnessDetails({
             />
             {dashboard.recovery.illnessAlert && (
               <Text style={[s.body, s.illnessText]}>
-                Illness alert: elevated overnight skin temperature or low SpO2
-                detected.
+                Unusual overnight skin temperature or SpO2 reading. Check the
+                readings and band fit; this is not an illness diagnosis.
               </Text>
             )}
           </View>
@@ -182,7 +212,7 @@ export default function WellnessDetails({
           <View style={card}>
             <Text style={heading}>Heart Rate Reserve zones</Text>
             <Detail
-              label="Optimal target range"
+              label="Suggested strain range (estimate)"
               value={`${dashboard.strain.targetRange[0].toFixed(
                 1,
               )} – ${dashboard.strain.targetRange[1].toFixed(1)}`}
@@ -202,7 +232,12 @@ export default function WellnessDetails({
                 ['Zone 5 (90%+ HRR)', dashboard.strain.zonesMinutes.z5],
               ] as const
             ).map(([label, mins]) => (
-              <Detail key={label} label={label} value={`${mins} min`} colors={colors} />
+              <Detail
+                key={label}
+                label={label}
+                value={`${mins} min`}
+                colors={colors}
+              />
             ))}
           </View>
         )}

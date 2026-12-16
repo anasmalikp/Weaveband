@@ -91,7 +91,6 @@ import {
 } from './savedSettings';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AccountModal from './AccountModal';
-import VeepooRawDebugScreen from './VeepooRawDebugScreen';
 import {
   ApiError,
   adoptBandData,
@@ -146,6 +145,7 @@ type BandEvent =
   | {
       type: 'info';
       firmware: string;
+      deviceTestVersion?: string;
     }
   | {
       type: 'error';
@@ -226,7 +226,7 @@ async function permissions() {
 }
 function Dashboard() {
   const { s, colors, isDark } = useContext(ThemeContext);
-  type Page = FeaturePage | 'Home' | 'Band' | 'RawDiagnostics' | WellnessPage;
+  type Page = FeaturePage | 'Home' | 'Band' | WellnessPage;
   const [page, setCurrentPage] = useState<Page>('Home');
   const window = useWindowDimensions();
   const [viewportWidth, setViewportWidth] = useState(window.width);
@@ -403,6 +403,7 @@ function Dashboard() {
   const [busy, setBusy] = useState(false);
   const [updated, setUpdated] = useState<string>();
   const [healthCache, setHealthCache] = useState<HealthCache>();
+  const [bandFirmware, setBandFirmware] = useState<string>();
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     phase: 'idle',
     message: 'Saved readings appear here while your band is offline.',
@@ -838,6 +839,13 @@ function Dashboard() {
     const events = new NativeEventEmitter(NativeModules.Band);
     const subscription = events.addListener('BandEvent', payload => {
       const event = payload as BandEvent;
+      if (event.type === 'info') {
+        setBandFirmware(
+          event.deviceTestVersion
+            ? `${event.firmware} (${event.deviceTestVersion})`
+            : event.firmware,
+        );
+      }
       if (event.type === 'state') {
         setState(event.state);
         connectedRef.current = event.state === 'connected';
@@ -848,6 +856,7 @@ function Dashboard() {
           initialReadRef.current().catch(() => {});
         }
         if (event.state === 'disconnected') {
+          setBandFirmware(undefined);
           syncController.current?.cancel();
           session.current++;
           requestQueue.current = Promise.resolve();
@@ -1818,12 +1827,24 @@ function Dashboard() {
               </Text>
               <Text style={s.subtitle}>
                 {connected
-                  ? 'Connected to your phone'
+                  ? 'Connected and authenticated over Bluetooth LE'
                   : 'Keep your band charged and close to your phone.'}
               </Text>
               {connected ? (
                 <>
-                  <Text style={s.muted}>Connected</Text>
+                  <Text style={s.muted} testID="band-firmware-version">
+                    Firmware:{' '}
+                    {bandFirmware ||
+                      (healthCache?.address === remembered?.address
+                        ? healthCache?.capabilities?.firmware
+                        : undefined) ||
+                      'Reading from band…'}
+                  </Text>
+                  <Text style={s.caption}>
+                    Android pairing is separate from this connection. Your band
+                    can sync without appearing in the phone’s paired-device
+                    list.
+                  </Text>
                   <BandBatteryTile
                     battery={battery}
                     name={bandLabel}
@@ -1876,11 +1897,6 @@ function Dashboard() {
                       }
                     />
                   )}
-                  <Button
-                    label="Raw Sensor Diagnostics"
-                    secondary
-                    onPress={() => setPage('RawDiagnostics')}
-                  />
                 </>
               ) : !account?.token ? (
                 <>
@@ -2018,9 +2034,6 @@ function Dashboard() {
             </View>
           </>
         )}
-        {page === 'RawDiagnostics' && (
-          <VeepooRawDebugScreen colors={colors} connected={connected} />
-        )}
         {page === 'Activity' && (
           <ActivityDetails
             activity={activity}
@@ -2052,9 +2065,7 @@ function Dashboard() {
             onRefreshReady={registerRefresh}
             onCancelReady={registerCancel}
             onOpenEcg={() => setPage('ECG')}
-            page={
-              isWellnessPage(page) || page === 'RawDiagnostics' ? 'Home' : page
-            }
+            page={isWellnessPage(page) ? 'Home' : page}
             heartContent={
               <View style={s.healthContent}>
                 <View style={s.row}>

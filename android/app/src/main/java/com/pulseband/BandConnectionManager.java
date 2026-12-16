@@ -1166,6 +1166,7 @@ final class BandConnectionManager {
     }
     WritableMap m = Arguments.createMap();
     m.putString("firmware", authenticatedData.getDeviceVersion());
+    m.putString("deviceTestVersion", String.valueOf(authenticatedData.getDeviceTestVersion()));
     m.putInt("deviceNumber", authenticatedData.getDeviceNumber());
     emit("info", m);
     android.util.Log.i(
@@ -1500,6 +1501,7 @@ final class BandConnectionManager {
             capabilities.putString("sdkVersion", "2.3.95.15");
             if (authenticatedData != null) {
               capabilities.putString("firmware", authenticatedData.getDeviceVersion());
+              capabilities.putString("deviceTestVersion", String.valueOf(authenticatedData.getDeviceTestVersion()));
               capabilities.putInt("deviceNumber", authenticatedData.getDeviceNumber());
             }
             android.util.Log.i(
@@ -1703,6 +1705,7 @@ final class BandConnectionManager {
                         m.putInt("triaxialZ", data.getTriaxialZ());
                         if (authenticatedData != null) {
                           m.putString("firmware", authenticatedData.getDeviceVersion());
+                          m.putString("deviceTestVersion", String.valueOf(authenticatedData.getDeviceTestVersion()));
                           m.putInt("deviceNumber", authenticatedData.getDeviceNumber());
                         }
                         m.putDouble("distance", data.getDis());
@@ -2346,6 +2349,7 @@ final class BandConnectionManager {
     caps.putString("sdkVersion", "2.3.95.15");
     if (authenticatedData != null) {
       caps.putString("firmware", authenticatedData.getDeviceVersion());
+      caps.putString("deviceTestVersion", String.valueOf(authenticatedData.getDeviceTestVersion()));
       caps.putInt("deviceNumber", authenticatedData.getDeviceNumber());
     }
     return caps;

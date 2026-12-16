@@ -9,13 +9,24 @@ import {
 import WellnessCard from '../WellnessCard';
 import WellnessDetails from '../WellnessDetails';
 import { darkColors } from '../theme';
+import { isDashboardResponse } from '../wellnessCache';
 
 test('detectValdusModel distinguishes Vitro, Vigor, and Vanta by name and capabilities', () => {
-  expect(detectValdusModel('Valdus Vigor', { ecg: false, sportModel: true })).toBe('vigor');
-  expect(detectValdusModel('Valdus Vanta', { ecg: true, temperatureFunction: true })).toBe('vanta');
-  expect(detectValdusModel('Valdus Vitro', { ecg: true, temperatureFunction: true })).toBe('vitro');
-  expect(detectValdusModel('Band-123', { ecg: false, agps: true, sportModel: true })).toBe('vigor');
-  expect(detectValdusModel('Band-456', { ecg: true, temperatureFunction: true })).toBe('vitro');
+  expect(
+    detectValdusModel('Valdus Vigor', { ecg: false, sportModel: true }),
+  ).toBe('vigor');
+  expect(
+    detectValdusModel('Valdus Vanta', { ecg: true, temperatureFunction: true }),
+  ).toBe('vanta');
+  expect(
+    detectValdusModel('Valdus Vitro', { ecg: true, temperatureFunction: true }),
+  ).toBe('vitro');
+  expect(
+    detectValdusModel('Band-123', { ecg: false, agps: true, sportModel: true }),
+  ).toBe('vigor');
+  expect(
+    detectValdusModel('Band-456', { ecg: true, temperatureFunction: true }),
+  ).toBe('vitro');
 });
 
 test('runSequentialValdusSync executes BLE commands sequentially and filters by lastSyncedTimestamp', async () => {
@@ -34,17 +45,39 @@ test('runSequentialValdusSync executes BLE commands sequentially and filters by 
   let savedSync: string | null = '2026-12-10T08:00:00.000Z';
   const bridge: ValdusNativeBridge = {
     authenticateAndGetCapabilities: () =>
-      track('auth', { originProtocolVersion: 5, ecg: true, temperatureFunction: true, hrvFunction: true }),
-    enableContinuousTracking: () => track('track', { heart5Min: true, spo2Night: true }),
+      track('auth', {
+        originProtocolVersion: 5,
+        ecg: true,
+        temperatureFunction: true,
+        hrvFunction: true,
+      }),
+    enableContinuousTracking: () =>
+      track('track', { heart5Min: true, spo2Night: true }),
     syncRawOriginData: () =>
       track('origin', [
         { timestamp: '2026-12-10T07:55:00.000Z', heartRateBpm: 60 },
-        { timestamp: '2026-12-10T08:05:00.000Z', heartRateBpm: 68, hrvMs: 54, spo2Percent: 98, steps: 120, calories: 6.4, skinTempCelsius: 36.5 },
+        {
+          timestamp: '2026-12-10T08:05:00.000Z',
+          heartRateBpm: 68,
+          hrvMs: 54,
+          spo2Percent: 98,
+          steps: 120,
+          calories: 6.4,
+          skinTempCelsius: 36.5,
+        },
       ]),
     syncRawSleepData: () =>
       track('sleep', [
-        { startTime: '2026-12-10T01:00:00.000Z', endTime: '2026-12-10T07:30:00.000Z', stage: 'deep' },
-        { startTime: '2026-12-10T13:00:00.000Z', endTime: '2026-12-10T13:30:00.000Z', stage: 'light' },
+        {
+          startTime: '2026-12-10T01:00:00.000Z',
+          endTime: '2026-12-10T07:30:00.000Z',
+          stage: 'deep',
+        },
+        {
+          startTime: '2026-12-10T13:00:00.000Z',
+          endTime: '2026-12-10T13:30:00.000Z',
+          stage: 'light',
+        },
       ]),
     readSportGpsData: () => track('gps', []),
     getLastSyncedTimestamp: async () => savedSync,
@@ -72,10 +105,22 @@ test('runSequentialValdusSync executes BLE commands sequentially and filters by 
     syncTimestamp: '2026-12-10T14:00:00.000Z',
     deviceCapabilities: { hasGps: false, hasEcg: true, hasTemp: true },
     originBlocks: [
-      { timestamp: '2026-12-10T08:05:00.000Z', heartRateBpm: 68, hrvMs: 54, spo2Percent: 98, steps: 120, calories: 6.4, skinTempCelsius: 36.5 },
+      {
+        timestamp: '2026-12-10T08:05:00.000Z',
+        heartRateBpm: 68,
+        hrvMs: 54,
+        spo2Percent: 98,
+        steps: 120,
+        calories: 6.4,
+        skinTempCelsius: 36.5,
+      },
     ],
     sleepIntervals: [
-      { startTime: '2026-12-10T13:00:00.000Z', endTime: '2026-12-10T13:30:00.000Z', stage: 'light' },
+      {
+        startTime: '2026-12-10T13:00:00.000Z',
+        endTime: '2026-12-10T13:30:00.000Z',
+        stage: 'light',
+      },
     ],
     gpsWorkouts: [],
     ecgSpotChecks: [],
@@ -131,7 +176,10 @@ test('WellnessCard renders Whoop-style Recovery, Strain, Sleep Coach and gates E
   await act(async () => {
     tree.update(
       <WellnessCard
-        dashboard={{ ...base, deviceCapabilities: { hasGps: true, hasEcg: false, hasTemp: false } }}
+        dashboard={{
+          ...base,
+          deviceCapabilities: { hasGps: true, hasEcg: false, hasTemp: false },
+        }}
         colors={darkColors}
         open={jest.fn()}
       />,
@@ -139,6 +187,31 @@ test('WellnessCard renders Whoop-style Recovery, Strain, Sleep Coach and gates E
   });
   expect(byId('capability-card-ecg-temp')).toHaveLength(0);
   expect(byId('capability-card-gps')).toHaveLength(1);
+  const missing: DashboardResponse = {
+    ...base,
+    recovery: {
+      ...base.recovery,
+      score: null,
+      zone: 'unknown',
+      hrvMs: null,
+      rhrBpm: null,
+    },
+    strain: { ...base.strain, score: null, observedMinutes: 0 },
+    sleep: { ...base.sleep, available: false },
+  };
+  expect(isDashboardResponse(missing)).toBe(true);
+  expect(
+    isDashboardResponse({
+      ...missing,
+      strain: { ...missing.strain, score: NaN },
+    }),
+  ).toBe(false);
+  await act(async () => {
+    tree.update(
+      <WellnessCard dashboard={missing} colors={darkColors} open={jest.fn()} />,
+    );
+  });
+  expect(JSON.stringify(tree.toJSON())).toContain('Building your baseline');
   await act(async () => {
     tree.unmount();
   });
@@ -160,7 +233,11 @@ test('runSequentialValdusSync preserves session-scoped sleepSessions from native
         sessionStartTime: '2026-12-10T01:00:00.000Z',
         sessionEndTime: '2026-12-10T06:30:00.000Z',
         intervals: [
-          { startTime: '2026-12-10T01:00:00.000Z', endTime: '2026-12-10T06:30:00.000Z', stage: 'light' },
+          {
+            startTime: '2026-12-10T01:00:00.000Z',
+            endTime: '2026-12-10T06:30:00.000Z',
+            stage: 'light',
+          },
         ],
       },
       {
@@ -168,7 +245,11 @@ test('runSequentialValdusSync preserves session-scoped sleepSessions from native
         sessionStartTime: '2026-12-10T14:00:00.000Z',
         sessionEndTime: '2026-12-10T16:00:00.000Z',
         intervals: [
-          { startTime: '2026-12-10T14:00:00.000Z', endTime: '2026-12-10T16:00:00.000Z', stage: 'deep' },
+          {
+            startTime: '2026-12-10T14:00:00.000Z',
+            endTime: '2026-12-10T16:00:00.000Z',
+            stage: 'deep',
+          },
         ],
       },
     ],
@@ -194,7 +275,11 @@ test('runSequentialValdusSync preserves session-scoped sleepSessions from native
       sessionStartTime: '2026-12-10T14:00:00.000Z',
       sessionEndTime: '2026-12-10T16:00:00.000Z',
       intervals: [
-        { startTime: '2026-12-10T14:00:00.000Z', endTime: '2026-12-10T16:00:00.000Z', stage: 'deep' },
+        {
+          startTime: '2026-12-10T14:00:00.000Z',
+          endTime: '2026-12-10T16:00:00.000Z',
+          stage: 'deep',
+        },
       ],
     },
   ]);
@@ -245,10 +330,30 @@ test('Sleep Coach renders Session 1, Session 2 badges and inter-session awake ga
         },
       ],
       timelineStages: [
-        { startTime: '2026-12-10T01:00:00.000Z', endTime: '2026-12-10T02:30:00.000Z', stage: 'deep', sessionIndex: 1 },
-        { startTime: '2026-12-10T02:30:00.000Z', endTime: '2026-12-10T06:30:00.000Z', stage: 'light', sessionIndex: 1 },
-        { startTime: '2026-12-10T06:30:00.000Z', endTime: '2026-12-10T14:00:00.000Z', stage: 'awake', isInterSessionGap: true },
-        { startTime: '2026-12-10T14:00:00.000Z', endTime: '2026-12-10T16:00:00.000Z', stage: 'rem', sessionIndex: 2 },
+        {
+          startTime: '2026-12-10T01:00:00.000Z',
+          endTime: '2026-12-10T02:30:00.000Z',
+          stage: 'deep',
+          sessionIndex: 1,
+        },
+        {
+          startTime: '2026-12-10T02:30:00.000Z',
+          endTime: '2026-12-10T06:30:00.000Z',
+          stage: 'light',
+          sessionIndex: 1,
+        },
+        {
+          startTime: '2026-12-10T06:30:00.000Z',
+          endTime: '2026-12-10T14:00:00.000Z',
+          stage: 'awake',
+          isInterSessionGap: true,
+        },
+        {
+          startTime: '2026-12-10T14:00:00.000Z',
+          endTime: '2026-12-10T16:00:00.000Z',
+          stage: 'rem',
+          sessionIndex: 2,
+        },
       ],
       stages: [],
     },
@@ -270,7 +375,9 @@ test('Sleep Coach renders Session 1, Session 2 badges and inter-session awake ga
   });
 
   const byId = (id: string) =>
-    screen.root.findAll(n => n.props.testID === id && typeof n.type === 'string');
+    screen.root.findAll(
+      n => n.props.testID === id && typeof n.type === 'string',
+    );
   expect(byId('sleep-session-badge-1')).toHaveLength(1);
   expect(byId('sleep-session-badge-2')).toHaveLength(1);
   expect(byId('sleep-combined-total-badge')).toHaveLength(1);

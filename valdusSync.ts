@@ -72,6 +72,7 @@ export type EcgSpotCheckPayload = {
 
 export type RawSyncUploadPayload = {
   deviceId: string;
+  firmware?: string;
   deviceModel: ValdusDeviceModel;
   syncTimestamp: string;
   deviceCapabilities?: {
@@ -89,24 +90,35 @@ export type RawSyncUploadPayload = {
 
 export type DashboardResponse = {
   recovery: {
-    score: number;
-    zone: 'green' | 'yellow' | 'red';
-    hrvMs: number;
-    hrvBaselineMs: number;
-    rhrBpm: number;
-    rhrBaselineBpm: number;
+    hrvUnit?: 'ms' | 'sdk-unit';
+    score: number | null;
+    zone: 'green' | 'yellow' | 'red' | 'unknown';
+    hrvMs: number | null;
+    hrvBaselineMs: number | null;
+    rhrBpm: number | null;
+    rhrBaselineBpm: number | null;
+    baselineDays?: number;
     sleepPerformancePercent: number;
     illnessAlert: boolean;
     insight: string;
   };
   strain: {
-    score: number;
+    score: number | null;
+    observedMinutes?: number;
     targetRange: [number, number];
-    zonesMinutes: { z1: number; z2: number; z3: number; z4: number; z5: number };
+    zonesMinutes: {
+      z1: number;
+      z2: number;
+      z3: number;
+      z4: number;
+      z5: number;
+    };
     calories: number;
     insight: string;
   };
   sleep: {
+    available?: boolean;
+    performancePercent?: number;
     totalMinutes: number;
     needMinutes: number;
     efficiencyPercent: number;
@@ -146,12 +158,17 @@ export interface ValdusNativeBridge {
   authenticateAndGetCapabilities(password: string): Promise<BridgeCapabilities>;
   enableContinuousTracking(): Promise<unknown>;
   syncRawOriginData(days: number): Promise<RawOriginBlock[]>;
-  syncRawSleepData(days: number): Promise<RawSleepSession[] | RawSleepInterval[]>;
+  syncRawSleepData(
+    days: number,
+  ): Promise<RawSleepSession[] | RawSleepInterval[]>;
   readSportGpsData?(): Promise<unknown[]>;
   stopSensors?(includeSport: boolean): Promise<void>;
   startEcgStream?(): Promise<EcgSpotCheckPayload | null>;
   getLastSyncedTimestamp?(deviceId: string): Promise<string | null>;
-  setLastSyncedTimestamp?(deviceId: string, isoTimestamp: string): Promise<void>;
+  setLastSyncedTimestamp?(
+    deviceId: string,
+    isoTimestamp: string,
+  ): Promise<void>;
 }
 
 /** Distinguish Valdus Vitro, Vigor, and Vanta from advertised name / deviceNumber + Veepoo capabilities. */
@@ -177,11 +194,19 @@ export function detectValdusModel(
   return 'vitro';
 }
 
-function resolveWorkoutStartIso(raw: Record<string, unknown>): string | undefined {
-  if (typeof raw.recordedAtUtc === 'string' && Number.isFinite(Date.parse(raw.recordedAtUtc))) {
+function resolveWorkoutStartIso(
+  raw: Record<string, unknown>,
+): string | undefined {
+  if (
+    typeof raw.recordedAtUtc === 'string' &&
+    Number.isFinite(Date.parse(raw.recordedAtUtc))
+  ) {
     return new Date(Date.parse(raw.recordedAtUtc)).toISOString();
   }
-  if (typeof raw.startTime === 'string' && Number.isFinite(Date.parse(raw.startTime))) {
+  if (
+    typeof raw.startTime === 'string' &&
+    Number.isFinite(Date.parse(raw.startTime))
+  ) {
     return new Date(Date.parse(raw.startTime)).toISOString();
   }
   if (raw.startTime && typeof raw.startTime === 'object') {
@@ -201,7 +226,9 @@ function resolveWorkoutStartIso(raw: Record<string, unknown>): string | undefine
   return undefined;
 }
 
-function normalizeWorkoutForUpload(raw: Record<string, unknown>): GpsWorkoutPayload | null {
+function normalizeWorkoutForUpload(
+  raw: Record<string, unknown>,
+): GpsWorkoutPayload | null {
   const startTime = resolveWorkoutStartIso(raw);
   if (!startTime) return null;
   const durationSeconds =
@@ -239,7 +266,9 @@ function normalizeWorkoutForUpload(raw: Record<string, unknown>): GpsWorkoutPayl
   const avgHeartRateBpm =
     typeof raw.averRate === 'number' && raw.averRate > 0 && raw.averRate < 254
       ? raw.averRate
-      : typeof raw.avgHeartRate === 'number' && raw.avgHeartRate > 0 && raw.avgHeartRate < 254
+      : typeof raw.avgHeartRate === 'number' &&
+        raw.avgHeartRate > 0 &&
+        raw.avgHeartRate < 254
       ? raw.avgHeartRate
       : typeof raw.avgHeartRateBpm === 'number' && raw.avgHeartRateBpm > 0
       ? raw.avgHeartRateBpm
@@ -274,7 +303,9 @@ function normalizeWorkoutForUpload(raw: Record<string, unknown>): GpsWorkoutPayl
   };
 }
 
-function deduplicateSessionsClient(sessions: RawSleepSession[]): RawSleepSession[] {
+function deduplicateSessionsClient(
+  sessions: RawSleepSession[],
+): RawSleepSession[] {
   const deduped: RawSleepSession[] = [];
   for (const s of sessions) {
     const sMs = Date.parse(s.sessionStartTime);
@@ -397,11 +428,10 @@ export async function runSequentialValdusSync(
       )
     : [];
 
-  const sportSessions = rawWorkouts.filter(w => isNewer(w.endTime ?? w.startTime));
-  const gpsWorkouts =
-    deviceModel === 'vigor'
-      ? sportSessions
-      : [];
+  const sportSessions = rawWorkouts.filter(w =>
+    isNewer(w.endTime ?? w.startTime),
+  );
+  const gpsWorkouts = deviceModel === 'vigor' ? sportSessions : [];
 
   const ecgSpotChecks =
     deviceModel === 'vitro' || deviceModel === 'vanta'
@@ -410,6 +440,7 @@ export async function runSequentialValdusSync(
 
   const payload: RawSyncUploadPayload = {
     deviceId: options.deviceId,
+    firmware: capabilities.firmware,
     deviceModel,
     syncTimestamp,
     deviceCapabilities: { hasGps, hasEcg, hasTemp },

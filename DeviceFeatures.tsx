@@ -1738,6 +1738,13 @@ export default function DeviceFeatures({
           </View>
           <View style={s.card} testID="app-version-card">
             <Text style={s.title}>About Weave Band</Text>
+            <View style={s.row} testID="settings-band-firmware">
+              <Text style={s.muted}>Band firmware</Text>
+              <Text style={s.value}>
+                {caps.firmware || 'Connect and sync your band'}
+                {caps.deviceTestVersion ? ` (${caps.deviceTestVersion})` : ''}
+              </Text>
+            </View>
             <View style={s.row}>
               <Text style={s.muted}>App version</Text>
               <Text style={s.value}>{installedAppVersion(api)}</Text>

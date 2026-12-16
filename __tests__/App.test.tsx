@@ -487,6 +487,15 @@ test('explicitly disconnected bands retain settings without reconnecting on laun
   expect(text()).toContain('Reconnect saved band');
 });
 
+test('manage band shows authenticated firmware without exposing raw diagnostics', async () => {
+  await emit({ type: 'info', firmware: '00.91.01', deviceTestVersion: '5973' });
+  await emit({ type: 'state', state: 'connected' });
+  await press('Manage band');
+  expect(text()).toContain('00.91.01 (5973)');
+  expect(text()).toContain('Android pairing is separate');
+  expect(text()).not.toContain('Raw Sensor Diagnostics');
+});
+
 test('failed reconnect keeps saved settings and does not loop', async () => {
   await act(async () => screen.unmount());
   NativeModules.Band.getRememberedBand.mockResolvedValue({

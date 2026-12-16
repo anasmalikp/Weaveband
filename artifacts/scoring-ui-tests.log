@@ -1,0 +1,95 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand __tests__/valdusSync.test.tsx __tests__/DeviceFeatures.test.tsx __tests__/wellnessCache.test.ts __tests__/App.test.tsx
+
+jest-haste-map: Haste module naming collision: WeaveBand
+  The following files share their name; please adjust your hasteImpl:
+    * <rootDir>\package.json
+    * <rootDir>\.tooling\wellness-baseline\package.json
+
+FAIL __tests__/App.test.tsx (9.925 s)
+  ● relaunch restores the saved profile and reconnects without replaying settings
+
+    expect(jest.fn()).toHaveBeenCalledTimes(expected)
+
+    Expected number of calls: 1
+    Received number of calls: 0
+
+      436 |     screen = Renderer.create(<App />);
+      437 |   });
+    > 438 |   expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+          |                                                      ^
+      439 |   expect(NativeModules.Band.scan).not.toHaveBeenCalled();
+      440 |   expect(
+      441 |     NativeModules.Band.deviceCommand.mock.calls.some((call: unknown[]) =>
+
+      at Object.toHaveBeenCalledTimes (__tests__/App.test.tsx:438:54)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● failed reconnect keeps saved settings and does not loop
+
+    expect(received).toContain(expected) // indexOf
+
+    Expected substring: "Turn on Bluetooth, then try again."
+    Received string:    "weave [object Object] band. Band Test User Not connected WEDNESDAY, 16 DECEMBER Your day. Connect your band to see your day. Saved readings appear here while your band is offline. No completed sync yet Daily scores Readiness — / 100 Awaiting data Sleep — / 100 Awaiting data Stress — / 100 Awaiting data YOUR BAND Band Your settings are saved. Keep Bluetooth on and your band nearby to reconnect. Manage saved band Browse Choose a section to open Health Pulse, sleep, and health records. Open › ECG Electrical heart recording and signal preview. Open › Workouts Record an activity and review saved sessions. Open › Reminders Water, sedentary, and health reminders. Open › Settings Monitoring, alerts, profile, and goals. Open › Health insights Guidance from your goals and synced readings · day labels are estimates Build your daily picture Connect your band and refresh your stats to see activity insights. Understand your rest Open Health and sync sleep records to compare your recorded sleep sessions. Band readings are for general wellness. This app does not provide medical measurements or advice."
+
+      520 |     screen = Renderer.create(<App />);
+      521 |   });
+    > 522 |   expect(text()).toContain('Turn on Bluetooth, then try again.');
+          |                  ^
+      523 |   expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+      524 |   await press('Open settings');
+      525 |   expect(text()).toContain('180 cm');
+
+      at Object.toContain (__tests__/App.test.tsx:522:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● syncs multiple sleep sessions and keeps them visible on disconnect
+
+    expect(received).toContain(expected) // indexOf
+
+    Expected substring: "7h 30m"
+    Received string:    "← Back Health Band connected Your band is up to date. Last successful sync · 16/12/2026, 11:30:30 am Daily scores Readiness — / 100 Awaiting data Sleep — / 100 Awaiting data Stress — / 100 Awaiting data Health check Run supported checks once, when you choose. Automatic monitoring is handled by your band. Run all checks now Heart & circulation HEART RATE — bpm Measurement context General At rest Active Your pulse will appear here Ready when you are Measure heart rate Wear snugly and keep still. Stops after 60 seconds. Blood oxygen — Measure blood oxygen ECG Electrical heart recording Open › Daily heart rate Monitoring interval not reported No saved heart-rate records returned for today. Each pill shows an hour’s recorded range. Slide to see its average. Gaps mean no synced readings. This is a summary of saved readings. Monitoring settings ↗ Rest & recovery Sleep View details › TIME ASLEEP — No sleep records found for this period. Wear your band while sleeping, then sync again. Band readings are for general wellness. This app does not provide medical measurements or advice."
+
+      560 |   await press('Open health');
+      561 |   await pull();
+    > 562 |   expect(text()).toContain('7h 30m');
+          |                  ^
+      563 |   await press('View sleep details');
+      564 |   expect(text()).toContain('30m');
+      565 |   expect(text()).toContain('23:10');
+
+      at Object.toContain (__tests__/App.test.tsx:562:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● Activity validation reads fresh endpoints through the shared queue and saves a diagnostic result
+
+    expect(received).toContain(expected) // indexOf
+
+    Expected substring: "Step validation"
+    Received string:    "← Back Activity Band connected Your band is up to date. Last successful sync · 16/12/2026, 11:30:32 am TODAY · LATEST BAND READING Steps Edit goal › 1,234 Set a daily step goal to track your progress. Pull down to refresh your readings. Movement Distance 0.90 km Energy 42 kcal Workouts View sessions › Band readings are for general wellness. This app does not provide medical measurements or advice."
+
+      1085 |   await pull();
+      1086 |   await press('View activity details');
+    > 1087 |   expect(text()).toContain('Step validation');
+           |                  ^
+      1088 |   const commits = NativeModules.Band.saveHealthCache.mock.calls.length;
+      1089 |   const at = Date.now();
+      1090 |   NativeModules.Band.readActivity
+
+      at Object.toContain (__tests__/App.test.tsx:1087:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+PASS __tests__/DeviceFeatures.test.tsx
+PASS __tests__/valdusSync.test.tsx
+PASS __tests__/wellnessCache.test.ts
+
+Test Suites: 1 failed, 3 passed, 4 total
+Tests:       4 failed, 79 passed, 83 total
+Snapshots:   0 total
+Time:        11.378 s
+Ran all test suites matching /__tests__\\valdusSync.test.tsx|__tests__\\DeviceFeatures.test.tsx|__tests__\\wellnessCache.test.ts|__tests__\\App.test.tsx/i.

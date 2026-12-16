@@ -102,6 +102,8 @@ beforeEach(async () => {
     manualHistory: true,
     workoutControl: true,
     workouts: true,
+    firmware: '00.91.01',
+    deviceTestVersion: '5973',
   });
   mockAPI.deviceCommand.mockResolvedValue(null);
   mockAPI.cancelDeviceMeasurement.mockReset().mockResolvedValue(undefined);
@@ -763,6 +765,9 @@ test('shows app version in settings', async () => {
   await press('Settings');
   expect(text()).toContain('App version');
   expect(text()).toContain('1.1.7 (9)');
+  expect(text()).toContain('Band firmware');
+  expect(text()).toContain('00.91.01');
+  expect(text()).toContain('(5973)');
 });
 
 test('Health shows glucose and cholesterol once across overlapping saved snapshots', async () => {

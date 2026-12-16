@@ -109,7 +109,8 @@ export function ScoreRing({
     </View>
   );
 }
-function zoneColor(zone: 'green' | 'yellow' | 'red') {
+function zoneColor(zone: DashboardResponse['recovery']['zone']) {
+  if (zone === 'unknown') return '#8290A8';
   if (zone === 'green') return '#16C784';
   if (zone === 'yellow') return '#F5A623';
   return '#EA3943';
@@ -149,15 +150,18 @@ export default function WellnessCard({
     const strainColor = colors.accent;
     const sleepColor = '#5E8BFF';
     const sleepPerf =
-      dashboard.sleep.needMinutes > 0
-        ? Math.min(
-            100,
-            Math.round(
-              (dashboard.sleep.totalMinutes / dashboard.sleep.needMinutes) *
+      dashboard.sleep.available === false
+        ? null
+        : dashboard.sleep.performancePercent ??
+          (dashboard.sleep.needMinutes > 0
+            ? Math.min(
                 100,
-            ),
-          )
-        : 0;
+                Math.round(
+                  (dashboard.sleep.totalMinutes / dashboard.sleep.needMinutes) *
+                    100,
+                ),
+              )
+            : 0);
     const { hasGps, hasEcg, hasTemp } = dashboard.deviceCapabilities;
 
     return (
@@ -218,9 +222,13 @@ export default function WellnessCard({
               )}
             />
             <Text style={[s.status, { color: colors.caption }]}>
-              {`${dashboard.recovery.zone.toUpperCase()} · HRV ${Math.round(
-                dashboard.recovery.hrvMs,
-              )} ms`}
+              {dashboard.recovery.score === null
+                ? 'Building your baseline'
+                : `${dashboard.recovery.zone.toUpperCase()} · HRV ${
+                    dashboard.recovery.hrvMs === null
+                      ? '—'
+                      : Math.round(dashboard.recovery.hrvMs)
+                  }${dashboard.recovery.hrvUnit === 'ms' ? ' ms' : ' index'}`}
             </Text>
           </Pressable>
 
@@ -244,13 +252,13 @@ export default function WellnessCard({
               <ProgressRing
                 pointerEvents="none"
                 style={StyleSheet.absoluteFill}
-                progress={Math.min(1, dashboard.strain.score / 21)}
+                progress={Math.min(1, (dashboard.strain.score ?? 0) / 21)}
                 ringColor={strainColor}
                 trackColor={strainColor + '1C'}
               />
               <View style={s.ringContent}>
                 <Text style={[s.score, { color: colors.text }]}>
-                  {dashboard.strain.score.toFixed(1)}
+                  {dashboard.strain.score?.toFixed(1) ?? '—'}
                 </Text>
                 <Text style={[s.scale, { color: colors.caption }]}>/ 21.0</Text>
               </View>
