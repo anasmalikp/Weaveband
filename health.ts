@@ -1,6 +1,7 @@
 export type DeviceRecord = Record<string, unknown>;
 export type Capabilities = Record<string, boolean | number | string | null>;
 export interface DeviceAPI {
+  nativeWorkoutTelemetry?: boolean;
   requestHomeWidget?(): Promise<boolean>;
   getFeatures(): Promise<Capabilities>;
   deviceCommand(action: string, options: DeviceRecord): Promise<unknown>;

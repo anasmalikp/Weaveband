@@ -340,27 +340,50 @@ export async function runSequentialValdusSync(
     pendingEcgSpotChecks?: EcgSpotCheckPayload[];
     upload: (payload: RawSyncUploadPayload) => Promise<unknown>;
     now?: () => number;
+    isCurrent?: () => boolean;
+    yieldRequested?: () => boolean;
+    onProgress?: (progress: number, stage: string) => void;
   },
 ): Promise<{
   payload: RawSyncUploadPayload;
   capabilities: BridgeCapabilities;
+  withheldTimeRecords: number;
 }> {
   const nowMs = options.now ? options.now() : Date.now();
   const syncTimestamp = new Date(nowMs).toISOString();
+  const check = () => {
+    if (options.isCurrent && !options.isCurrent())
+      throw new Error('Band changed. Sync cancelled.');
+    if (options.yieldRequested?.())
+      throw new Error('Sync paused for your band action. Pull down to resume.');
+  };
+  const progress = (value: number, stage: string) => {
+    check();
+    options.onProgress?.(value, stage);
+  };
 
   // 1. Authenticate & inspect hardware capability flags sequentially
+  progress(0, 'Checking band');
   const capabilities = await bridge.authenticateAndGetCapabilities(
     options.password ?? '',
   );
+  check();
+  if (
+    capabilities.deviceId &&
+    capabilities.deviceId.toLowerCase() !== options.deviceId.toLowerCase()
+  )
+    throw new Error('The connected band changed. Sync cancelled.');
   const deviceModel = detectValdusModel(options.deviceName, capabilities);
 
-  // 2. Enable 24/7 continuous 5-min HR, overnight SpO2/HRV, and auto skin temp
-  await bridge.enableContinuousTracking();
+  // History reads must not change the user's monitoring settings or stop sensors.
 
   // 3. Extract raw 5-minute origin blocks and sleep stage intervals sequentially
   const days = Math.max(1, Math.min(7, options.days ?? 3));
+  progress(10, 'Reading health history');
   const rawOrigin = await bridge.syncRawOriginData(days);
+  progress(45, 'Reading sleep history');
   const rawSleep = await bridge.syncRawSleepData(days);
+  progress(70, 'Reading workouts');
 
   // 4. Extract onboard flash sport sessions (readSportModelOrigin) whenever sportModel is supported or on Vigor
   let rawWorkouts: GpsWorkoutPayload[] = [];
@@ -371,6 +394,7 @@ export async function runSequentialValdusSync(
       capabilities?.workouts === true);
   if (shouldReadSportOrigin && bridge.readSportGpsData) {
     const items = await bridge.readSportGpsData();
+    check();
     rawWorkouts = (Array.isArray(items) ? items : [])
       .map(item =>
         item && typeof item === 'object'
@@ -383,15 +407,53 @@ export async function runSequentialValdusSync(
   // 5. Filter out records older than locally persisted lastSyncedTimestamp
   const lastSyncedIso =
     (await bridge.getLastSyncedTimestamp?.(options.deviceId)) ?? null;
+  check();
   const lastSyncedMs = lastSyncedIso ? Date.parse(lastSyncedIso) : NaN;
-  const isNewer = (iso: string) => {
+  let withheldTimeRecords = 0;
+  const recordedTime = (iso: string): number | undefined => {
+    if (typeof iso !== 'string') return undefined;
+    const match =
+      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d{1,3})?(Z|([+-])(\d\d):(\d\d))$/.exec(
+        iso,
+      );
     const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return false;
-    return Number.isFinite(lastSyncedMs) ? ms > lastSyncedMs : true;
+    if (
+      !match ||
+      !Number.isFinite(ms) ||
+      ms < Date.UTC(2000, 0, 1) ||
+      ms > nowMs + 300000
+    )
+      return undefined;
+    const offset =
+      match[2] === 'Z'
+        ? 0
+        : (match[3] === '+' ? 1 : -1) *
+          (Number(match[4]) * 60 + Number(match[5])) *
+          60000;
+    if (new Date(ms + offset).toISOString().slice(0, 19) !== match[1])
+      return undefined;
+    return ms;
+  };
+  const isNewer = (times: string[], children: string[] = []) => {
+    const parsed = times.map(recordedTime);
+    if (
+      parsed.some(at => at === undefined) ||
+      children.some(time => recordedTime(time) === undefined) ||
+      (parsed.length === 2 && parsed[1]! < parsed[0]!)
+    ) {
+      withheldTimeRecords++;
+      return false;
+    }
+    const ms = parsed.at(-1)!;
+    const checkpoint =
+      Number.isFinite(lastSyncedMs) && lastSyncedMs <= nowMs + 300000
+        ? lastSyncedMs
+        : NaN;
+    return Number.isFinite(checkpoint) ? ms > checkpoint : true;
   };
 
   const originBlocks = (Array.isArray(rawOrigin) ? rawOrigin : []).filter(
-    block => isNewer(block.timestamp),
+    block => isNewer([block.timestamp]),
   );
 
   const hasTemp =
@@ -417,25 +479,31 @@ export async function runSequentialValdusSync(
   const sleepSessions: RawSleepSession[] = isSessionArray
     ? deduplicateSessionsClient(
         (rawSleepList as RawSleepSession[]).filter(session =>
-          isNewer(session.sessionEndTime),
+          isNewer(
+            [session.sessionStartTime, session.sessionEndTime],
+            session.intervals.flatMap(interval => [
+              interval.startTime,
+              interval.endTime,
+            ]),
+          ),
         ),
       )
     : [];
 
   const sleepIntervals: RawSleepInterval[] = !isSessionArray
     ? (rawSleepList as RawSleepInterval[]).filter(interval =>
-        isNewer(interval.endTime),
+        isNewer([interval.startTime, interval.endTime]),
       )
     : [];
 
   const sportSessions = rawWorkouts.filter(w =>
-    isNewer(w.endTime ?? w.startTime),
+    isNewer([w.startTime, w.endTime ?? w.startTime]),
   );
   const gpsWorkouts = deviceModel === 'vigor' ? sportSessions : [];
 
   const ecgSpotChecks =
     deviceModel === 'vitro' || deviceModel === 'vanta'
-      ? (options.pendingEcgSpotChecks ?? []).filter(c => isNewer(c.timestamp))
+      ? (options.pendingEcgSpotChecks ?? []).filter(c => isNewer([c.timestamp]))
       : [];
 
   const payload: RawSyncUploadPayload = {
@@ -452,12 +520,11 @@ export async function runSequentialValdusSync(
     ecgSpotChecks,
   };
 
-  try {
-    await options.upload(payload);
-    await bridge.setLastSyncedTimestamp?.(options.deviceId, syncTimestamp);
-  } finally {
-    await bridge.stopSensors?.(false).catch(() => {});
-  }
+  progress(90, 'Saving synced history');
+  await options.upload(payload);
+  check();
+  await bridge.setLastSyncedTimestamp?.(options.deviceId, syncTimestamp);
+  progress(100, 'History synced');
 
-  return { payload, capabilities };
+  return { payload, capabilities, withheldTimeRecords };
 }

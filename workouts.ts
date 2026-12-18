@@ -133,6 +133,8 @@ export type WorkoutSession = {
   phase: WorkoutPhase;
   data: DeviceRecord;
   receivedAt: number;
+  telemetryAt?: number;
+  movementSamples?: Array<{ at: number; steps: number }>;
   seconds: number;
   samples: Array<{ seconds: number; bpm: number }>;
   route?: RoutePoint[];
@@ -180,18 +182,13 @@ export function numberField(record: DeviceRecord, ...keys: string[]) {
   return undefined;
 }
 export function hasWorkoutTelemetry(record: DeviceRecord) {
-  return [
-    'sportDuration',
-    'distance',
-    'heartRate',
-    'calories',
-    'pace',
-    'speed',
-    'stepCount',
-  ].some(key => {
-    const val = numberField(record, key);
-    return val !== undefined && val > 0;
-  });
+  if (record.clockOnly === true) return false;
+  return ['distance', 'heartRate', 'calories', 'speed', 'stepCount'].some(
+    key => {
+      const val = numberField(record, key);
+      return val !== undefined;
+    },
+  );
 }
 export function workoutPhase(record: DeviceRecord): WorkoutPhase | undefined {
   const state = record.runState;
@@ -237,7 +234,8 @@ export function computeLiveWorkoutStrain(
   if (!samples.length) return 0;
   const safeAge = Number.isFinite(age) && age >= 5 && age <= 120 ? age : 30;
   const maxHr = 208 - 0.7 * safeAge;
-  const restHr = Number.isFinite(rhrBpm) && rhrBpm >= 30 && rhrBpm <= 120 ? rhrBpm : 60;
+  const restHr =
+    Number.isFinite(rhrBpm) && rhrBpm >= 30 && rhrBpm <= 120 ? rhrBpm : 60;
   const hrr = Math.max(40, maxHr - restHr);
   const sexFactor = male === false ? 1.67 : 1.92;
 
@@ -246,7 +244,10 @@ export function computeLiveWorkoutStrain(
     const s = samples[i];
     if (!Number.isFinite(s.bpm) || s.bpm <= restHr) continue;
     const prevSec = i > 0 ? samples[i - 1].seconds : Math.max(0, s.seconds - 5);
-    const dtMin = Math.max(1 / 60, Math.min(2, (s.seconds - prevSec) / 60 || 5 / 60));
+    const dtMin = Math.max(
+      1 / 60,
+      Math.min(2, (s.seconds - prevSec) / 60 || 5 / 60),
+    );
     const ratio = (s.bpm - restHr) / hrr;
     if (ratio >= 0.4) {
       const clamped = Math.max(0, Math.min(1.15, ratio));
@@ -302,7 +303,8 @@ export function applyPhoneGpsLocation(
     return previous;
   }
   const accuracy =
-    typeof gps.accuracyMeters === 'number' && Number.isFinite(gps.accuracyMeters)
+    typeof gps.accuracyMeters === 'number' &&
+    Number.isFinite(gps.accuracyMeters)
       ? gps.accuracyMeters
       : undefined;
   if (accuracy !== undefined && accuracy > 65) return previous;
@@ -385,6 +387,12 @@ export function applyLiveWorkoutUpdate(
   profile?: { age?: number; male?: boolean },
 ): WorkoutSession | undefined {
   const mapped: DeviceRecord = { ...update };
+  mapped.heartSampleIsNew =
+    typeof update.heartMeasuredAt !== 'number' ||
+    update.heartMeasuredAt > Number(previous?.data.heartMeasuredAt ?? 0);
+  mapped.stepSampleIsNew =
+    typeof update.movementMeasuredAt !== 'number' ||
+    update.movementMeasuredAt > Number(previous?.data.movementMeasuredAt ?? 0);
   if (typeof update.durationSeconds === 'number') {
     mapped.sportDuration = update.durationSeconds;
   }
@@ -404,37 +412,33 @@ export function applyLiveWorkoutUpdate(
   const hasPhoneGps = previous?.gpsDistanceMeters !== undefined;
 
   if (hasPhoneGps && outdoor) {
+    mapped.speedSource = 'phone_gps';
     mapped.distance = Math.round(previous!.gpsDistanceMeters!);
     const spd = previous?.gpsSpeedKmh ?? 0;
     mapped.speed = Math.round(spd * 1000);
     if (spd > 0.3) mapped.pace = Math.round(3600 / spd);
   } else {
-    let distM =
-      typeof update.distanceMeters === 'number' && update.distanceMeters > 0
+    const distM =
+      typeof update.distanceMeters === 'number' && update.distanceMeters >= 0
         ? update.distanceMeters
         : undefined;
-    const stepsVal =
-      typeof update.steps === 'number'
-        ? update.steps
-        : numberField(previous?.data ?? {}, 'stepCount');
     const durSec =
       typeof update.durationSeconds === 'number' && update.durationSeconds > 0
         ? update.durationSeconds
         : previous
         ? elapsedSeconds(previous, now)
         : 0;
-    if ((distM === undefined || distM <= 0) && stepsVal && stepsVal > 0) {
-      const strideM = activityFor(sport).kind === 'run' ? 0.95 : 0.72;
-      distM = stepsVal * strideM;
-    }
+    // Step counts alone cannot establish distance without a calibrated stride.
     if (distM !== undefined) mapped.distance = Math.round(distM);
 
     let speedKmh =
-      typeof update.speedKmh === 'number' && update.speedKmh > 0
+      typeof update.speedKmh === 'number' && update.speedKmh >= 0
         ? update.speedKmh
         : undefined;
-    if (speedKmh === undefined && distM !== undefined && distM > 0 && durSec > 2) {
+    if (speedKmh !== undefined) mapped.speedSource = 'band_report';
+    if (speedKmh === undefined && distM !== undefined && durSec > 2) {
       speedKmh = (distM / durSec) * 3.6;
+      mapped.speedSource = 'session_average';
     }
     if (speedKmh !== undefined) {
       mapped.speed = Math.round(speedKmh * 1000);
@@ -452,6 +456,12 @@ export function applyLiveWorkoutUpdate(
   );
   return {
     ...next,
+    telemetryAt:
+      typeof update.measuredAt === 'number' && update.measuredAt > 0
+        ? update.measuredAt
+        : update.clockOnly === true
+        ? previous?.telemetryAt
+        : next.telemetryAt,
     route: previous?.route ?? next.route,
     gpsDistanceMeters: previous?.gpsDistanceMeters,
     gpsSpeedKmh: previous?.gpsSpeedKmh,
@@ -460,7 +470,9 @@ export function applyLiveWorkoutUpdate(
     data: {
       ...next.data,
       strainScore,
-      ...(previous?.route ? { route: previous.route, gpsFormat: true, hasGpsInfo: true } : {}),
+      ...(previous?.route
+        ? { route: previous.route, gpsFormat: true, hasGpsInfo: true }
+        : {}),
     },
   };
 }
@@ -495,8 +507,26 @@ export function applyWorkoutReport(
     (reset || !previous ? 0 : elapsedSeconds(previous, now));
   const bpm = numberField(record, 'heartRate');
   const samples = reset ? [] : [...(previous?.samples ?? [])];
-  if (bpm && bpm <= 254 && samples.at(-1)?.seconds !== seconds)
+  if (
+    record.clockOnly !== true &&
+    record.heartSampleIsNew !== false &&
+    bpm !== undefined &&
+    bpm >= 25 &&
+    bpm <= 240 &&
+    samples.at(-1)?.seconds !== seconds
+  )
     samples.push({ seconds, bpm });
+  const movementSamples = reset ? [] : [...(previous?.movementSamples ?? [])];
+  const steps = numberField(record, 'stepCount');
+  if (
+    record.clockOnly !== true &&
+    record.stepSampleIsNew !== false &&
+    steps !== undefined
+  ) {
+    const at = numberField(record, 'movementMeasuredAt') ?? now;
+    if (at > (movementSamples.at(-1)?.at ?? 0))
+      movementSamples.push({ at, steps });
+  }
   const strainScore = reset
     ? 0
     : typeof data.strainScore === 'number'
@@ -508,7 +538,13 @@ export function applyWorkoutReport(
     data: { ...data, ...(strainScore > 0 ? { strainScore } : {}) },
     seconds,
     receivedAt: now,
+    telemetryAt: hasWorkoutTelemetry(record)
+      ? now
+      : reset
+      ? undefined
+      : previous?.telemetryAt,
     samples: samples.slice(-90),
+    movementSamples: movementSamples.slice(-12),
     ...(reset
       ? {}
       : {
@@ -519,6 +555,38 @@ export function applyWorkoutReport(
         }),
     strainScore,
   };
+}
+
+/** Cadence needs multiple actual counter reports; the local session clock is insufficient. */
+export function workoutCadence(session?: WorkoutSession) {
+  const samples = session?.movementSamples ?? [];
+  const end = samples.at(-1);
+  if (!end) return undefined;
+  const start = samples.find(
+    sample => end.at - sample.at >= 5000 && end.at - sample.at <= 30000,
+  );
+  if (!start || end.steps < start.steps) return undefined;
+  const cadence = ((end.steps - start.steps) * 60000) / (end.at - start.at);
+  return cadence <= 300 ? Math.round(cadence) : undefined;
+}
+
+export function workoutActivityCounts(caps: Capabilities) {
+  const total = caps.bandSportModeCount;
+  return {
+    app: activities.length,
+    band:
+      typeof total === 'number' && Number.isInteger(total) && total >= 0
+        ? total
+        : undefined,
+  };
+}
+
+export function canStartSport(caps: Capabilities, key: SportKey) {
+  if (caps.workoutControl === true) return true;
+  return (
+    caps.legacyWorkoutControl === true &&
+    (caps.multipleSportModes !== false || key === 'FITNESS')
+  );
 }
 
 export type WorkoutMetric = {
@@ -582,7 +650,8 @@ export function workoutMetrics(
     : undefined;
   const steps = numberField(record, 'stepCount', 'steps');
   const strain =
-    typeof record.strainScore === 'number' && Number.isFinite(record.strainScore)
+    typeof record.strainScore === 'number' &&
+    Number.isFinite(record.strainScore)
       ? record.strainScore
       : undefined;
   return [
@@ -607,7 +676,8 @@ export function workoutMetrics(
     {
       key: 'heart',
       label: live ? 'Heart rate' : 'Average heart rate',
-      value: heart && heart <= 254 ? String(Math.round(heart)) : '—',
+      value:
+        heart && heart >= 25 && heart <= 240 ? String(Math.round(heart)) : '—',
       unit: 'bpm',
     },
     {

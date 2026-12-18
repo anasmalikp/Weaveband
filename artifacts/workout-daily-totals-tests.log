@@ -1,0 +1,20 @@
+✔ workout steps do not get added a second time to daily step totals (160.7788ms)
+✔ full-sensor watch uses all four readiness components and a preceding 14-day baseline (77.2328ms)
+✔ HR and basic-sleep band proportionally reweights RHR and sleep (73.1864ms)
+✔ steps and basic-sleep band works without optical sensors (51.6943ms)
+✔ fewer than three baseline days retains preliminary scores and calibrating status (15.1197ms)
+✔ current-day improvements cannot contaminate the personal baseline (138.2921ms)
+✔ artifacts and duplicate packets cannot inflate scores or counts (137.3887ms)
+✔ vendor HRV index never becomes RMSSD, absent movement never becomes stationary (69.2562ms)
+✔ missing data removes supported components rather than assigning zero (0.3104ms)
+✔ sustained oxygen drops require sufficient consecutive observations (137.1011ms)
+✔ BP expiry is exactly 28 days and is never assumed without confirmation (69.4236ms)
+✔ batch identities include stream and UTC time; invalid dates, units and future records are rejected (0.3468ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 981.9143

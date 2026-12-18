@@ -18,3 +18,9 @@
 -keep class com.abupdate.** { *; }
 -keep class com.google.gson.** { *; }
 -keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod
+
+# The separately installed, same-signature hardware test calls these entry points.
+-keep class com.pulseband.BandConnectionManager {
+    static com.pulseband.BandConnectionManager get(android.content.Context);
+    public void readRrHistory(double, double, com.facebook.react.bridge.Promise);
+}

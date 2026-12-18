@@ -26,6 +26,7 @@ import {
   sportKey,
   workoutPhase,
   workoutGpsSupport,
+  canStartSport,
   hasWorkoutTelemetry,
   type SportKey,
   type WorkoutSession,
@@ -61,7 +62,9 @@ function backendToDeviceRecord(w: BackendWorkout): DeviceRecord {
     sportType: w.sportType,
     source: w.source,
     confirmed: w.confirmed,
-    ...(typeof w.strainScore === 'number' ? { strainScore: w.strainScore } : {}),
+    ...(typeof w.strainScore === 'number'
+      ? { strainScore: w.strainScore }
+      : {}),
     ...(typeof w.durationSeconds === 'number'
       ? { durationSeconds: w.durationSeconds }
       : {}),
@@ -87,7 +90,8 @@ function mergeWorkoutHistories(
   bandHistory: DeviceRecord[] | undefined,
   backendHistory: BackendWorkout[] | undefined,
 ): DeviceRecord[] | undefined {
-  if (bandHistory === undefined && backendHistory === undefined) return undefined;
+  if (bandHistory === undefined && backendHistory === undefined)
+    return undefined;
   const backendMap = new Map<string, BackendWorkout>();
   for (const w of backendHistory ?? []) {
     backendMap.set(w.startTime, w);
@@ -139,6 +143,7 @@ export function useWorkouts({
   run,
   runQuiet = run,
   bandKey,
+  deviceAddress,
   visible = false,
   cloud,
 }: {
@@ -148,6 +153,7 @@ export function useWorkouts({
   run: (action: () => Promise<void>) => Promise<void>;
   runQuiet?: (action: () => Promise<void>) => Promise<void>;
   bandKey?: string;
+  deviceAddress?: string;
   visible?: boolean;
   cloud?: WorkoutCloudConfig;
 }) {
@@ -189,6 +195,24 @@ export function useWorkouts({
     current.current = next;
     setSession(next);
   }
+  // Native live events own session-normalized counters. Raw control/report packets
+  // can contain daily totals; never let those overwrite the session counter.
+  const controlRecord = useCallback(
+    (value: DeviceRecord, action?: string): DeviceRecord => {
+      if (!api.nativeWorkoutTelemetry) return value;
+      return {
+        ...value,
+        stepCount:
+          action === 'START'
+            ? 0
+            : typeof current.current?.data.stepCount === 'number'
+            ? current.current.data.stepCount
+            : 0,
+        stepSampleIsNew: false,
+      };
+    },
+    [api.nativeWorkoutTelemetry],
+  );
   useEffect(() => {
     const generation = ++epoch.current;
     current.current = undefined;
@@ -209,55 +233,72 @@ export function useWorkouts({
     setHistoryError('');
     if (!connected || !api) return;
     const emitter = new NativeEventEmitter(NativeModules.Band);
-    const bandListener = emitter.addListener(
-      'BandEvent',
-      payload => {
-        if (epoch.current !== generation) return;
-        const event = payload as {
-          type: string;
-          kind?: string;
-          data?: DeviceRecord;
-          latitude?: unknown;
-          longitude?: unknown;
-          speedMps?: unknown;
-          accuracyMeters?: unknown;
-          timestampMs?: unknown;
-        };
-        if (event.type === 'gpsLocation') {
-          const next = applyPhoneGpsLocation(current.current, event, Date.now());
-          if (next && next !== current.current) {
-            current.current = next;
-            setSession(next);
-          }
-          return;
+    const bandListener = emitter.addListener('BandEvent', payload => {
+      if (epoch.current !== generation) return;
+      const event = payload as {
+        address?: string;
+        type: string;
+        kind?: string;
+        data?: DeviceRecord;
+        latitude?: unknown;
+        longitude?: unknown;
+        speedMps?: unknown;
+        accuracyMeters?: unknown;
+        timestampMs?: unknown;
+      };
+      if (
+        event.address &&
+        deviceAddress &&
+        event.address.toLowerCase() !== deviceAddress.toLowerCase()
+      )
+        return;
+      if (event.type === 'gpsLocation') {
+        const next = applyPhoneGpsLocation(current.current, event, Date.now());
+        if (next && next !== current.current) {
+          current.current = next;
+          setSession(next);
         }
-        if (event.type !== 'deviceFeature' || event.kind !== 'workout' || !event.data)
-          return;
-        const data = event.data as DeviceRecord;
-        const incomingPhase = workoutPhase(data);
-        if (
-          incomingPhase === 'idle' &&
-          current.current?.phase === 'running' &&
-          Date.now() - current.current.receivedAt < 5000
-        ) {
-          return;
-        }
-        if (hasWorkoutTelemetry(data)) lastTelemetry.current = Date.now();
-        const key =
-          sportKey(data) ?? current.current?.sport ?? selection.current;
-        if (!key) return;
-        reportVersion.current++;
-        const next = applyWorkoutReport(current.current, data, key, Date.now());
-        current.current = next;
-        setSession(next);
-      },
-    );
+        return;
+      }
+      if (
+        event.type !== 'deviceFeature' ||
+        event.kind !== 'workout' ||
+        !event.data
+      )
+        return;
+      const data = controlRecord(event.data as DeviceRecord);
+      const incomingPhase = workoutPhase(data);
+      if (
+        incomingPhase === 'idle' &&
+        current.current?.phase === 'running' &&
+        Date.now() - current.current.receivedAt < 5000
+      ) {
+        return;
+      }
+      if (hasWorkoutTelemetry(data)) lastTelemetry.current = Date.now();
+      const key = sportKey(data) ?? current.current?.sport ?? selection.current;
+      if (!key) return;
+      reportVersion.current++;
+      const next = applyWorkoutReport(current.current, data, key, Date.now());
+      current.current = next;
+      setSession(next);
+    });
     const liveListener = emitter.addListener(
       'VeepooLiveWorkoutUpdate',
       payload => {
-        if (epoch.current !== generation || !payload || typeof payload !== 'object')
+        if (
+          epoch.current !== generation ||
+          !payload ||
+          typeof payload !== 'object'
+        )
           return;
         const update = payload as DeviceRecord;
+        if (
+          typeof update.address === 'string' &&
+          deviceAddress &&
+          update.address.toLowerCase() !== deviceAddress.toLowerCase()
+        )
+          return;
         if (!current.current && update.runState !== 'RUNNING') return;
         const key =
           sportKey(update) ?? current.current?.sport ?? selection.current;
@@ -270,7 +311,7 @@ export function useWorkouts({
           Date.now(),
         );
         if (next) {
-          if (hasWorkoutTelemetry(next.data)) lastTelemetry.current = Date.now();
+          if (next.telemetryAt) lastTelemetry.current = next.telemetryAt;
           current.current = next;
           setSession(next);
         }
@@ -282,7 +323,7 @@ export function useWorkouts({
       liveListener.remove();
       api.stopLocationWatch?.().catch(() => {});
     };
-  }, [connected, api, bandKey]);
+  }, [connected, api, bandKey, deviceAddress, controlRecord]);
 
   const refreshBackendHistory = useCallback(async () => {
     const activeCloud = cloudRef.current;
@@ -304,7 +345,13 @@ export function useWorkouts({
     if (visible && cloud?.token && cloud?.bandAddress) {
       refreshBackendHistory().catch(() => {});
     }
-  }, [visible, cloud?.backendUrl, cloud?.token, cloud?.bandAddress, refreshBackendHistory]);
+  }, [
+    visible,
+    cloud?.backendUrl,
+    cloud?.token,
+    cloud?.bandAddress,
+    refreshBackendHistory,
+  ]);
 
   const history = useMemo(
     () => mergeWorkoutHistories(bandHistory, backendHistory),
@@ -334,9 +381,13 @@ export function useWorkouts({
         try {
           if (
             (action === 'START' || action === 'RESUME') &&
-            activityFor(key).outdoor
+            activityFor(key).outdoor &&
+            workoutGpsSupport(caps, history) === true
           ) {
-            if (Platform.OS === 'android' && PermissionsAndroid?.requestMultiple) {
+            if (
+              Platform.OS === 'android' &&
+              PermissionsAndroid?.requestMultiple
+            ) {
               try {
                 await PermissionsAndroid.requestMultiple([
                   PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
@@ -359,7 +410,7 @@ export function useWorkouts({
             throw new Error(
               'The band did not confirm the workout state. Try checking the session again.',
             );
-          const data = value as DeviceRecord;
+          const data = controlRecord(value as DeviceRecord, action);
           const phase = workoutPhase(data);
           // Read acknowledgments without state/telemetry must not fabricate live progress.
           if (
@@ -466,10 +517,7 @@ export function useWorkouts({
       current.current?.phase === 'paused'
     )
       return;
-    if (
-      (!connected || caps.workouts !== true) &&
-      !cloudRef.current?.token
-    )
+    if ((!connected || caps.workouts !== true) && !cloudRef.current?.token)
       return;
     if (!quiet && (disabled || inFlight.current)) return;
     const token = epoch.current;
@@ -516,6 +564,7 @@ export function useWorkouts({
   liveRead.current = async () => {
     if (
       !foregroundRef.current ||
+      api.nativeWorkoutTelemetry === true ||
       !visible ||
       disabled ||
       inFlight.current ||
@@ -532,6 +581,7 @@ export function useWorkouts({
   useEffect(() => {
     if (
       !foreground ||
+      api.nativeWorkoutTelemetry === true ||
       !visible ||
       !canControl ||
       session?.phase !== 'running' ||
@@ -562,9 +612,11 @@ export function useWorkouts({
     selected,
     record,
     bandKey,
+    api.nativeWorkoutTelemetry,
   ]);
   return {
     selected,
+    canStartSport: (key: SportKey) => connected && canStartSport(caps, key),
     record,
     session,
     history,

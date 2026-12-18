@@ -11,11 +11,11 @@ import type { Palette } from './theme';
 import { recordTime, type DeviceRecord } from './health';
 import WorkoutMotion from './WorkoutMotion';
 import WorkoutRoute from './WorkoutRoute';
+import WorkoutActivityPanel from './WorkoutActivityPanel';
 import { FitnessTile, cardBackground, tilePalette } from './UiGraphics';
 import {
   activities,
   activityFor,
-  elapsedSeconds,
   numberField,
   recordedSeconds,
   sportKey,
@@ -185,40 +185,25 @@ export default function WorkoutsScreen({
     const steps = all.find(metric => metric.key === 'steps')!;
     if (
       steps &&
-      (live ||
-        (steps.value !== '—' &&
-          key &&
-          ['OUTDOOR_WALK', 'OUTDOOR_RUNNING', 'INDOOR_RUNNING', 'HIKE'].includes(
-            key,
-          )))
+      key &&
+      ['OUTDOOR_WALK', 'OUTDOOR_RUNNING', 'INDOOR_RUNNING', 'HIKE'].includes(
+        key,
+      ) &&
+      (live || steps.value !== '—')
     ) {
       shown.push(steps);
     }
     const strain = all.find(metric => metric.key === 'strain');
-    if (strain && (live || typeof record.strainScore === 'number')) {
+    if (strain && typeof record.strainScore === 'number') {
       shown.push(strain);
     }
-    const speedKmhNum = Number(shown.find(m => m.key === 'speed')?.value);
-    const paceLabel =
-      live && Number.isFinite(speedKmhNum) && speedKmhNum > 0.3
-        ? (() => {
-            const totalSec = Math.round(3600 / speedKmhNum);
-            const mins = Math.floor(totalSec / 60);
-            const secs = totalSec % 60;
-            return `${mins}:${String(secs).padStart(2, '0')} /km`;
-          })()
-        : undefined;
     return (
       <View style={s.grid}>
         {shown.map(metric => (
           <View key={metric.key} style={s.metric}>
             <Text style={s.caption}>{metric.label}</Text>
             <Text style={s.metricValue}>{metric.value}</Text>
-            <Text style={s.unit}>
-              {metric.key === 'speed' && paceLabel
-                ? `${metric.unit} · ${paceLabel}`
-                : metric.unit}
-            </Text>
+            <Text style={s.unit}>{metric.unit}</Text>
           </View>
         ))}
       </View>
@@ -230,7 +215,9 @@ export default function WorkoutsScreen({
     const isAuto = c.record.source === 'auto_detected';
     const isUnconfirmed = isAuto && c.record.confirmed === false;
     const strainScore =
-      typeof c.record.strainScore === 'number' ? c.record.strainScore : undefined;
+      typeof c.record.strainScore === 'number'
+        ? c.record.strainScore
+        : undefined;
     return (
       <View style={s.page}>
         {button('All workouts', back, true, true)}
@@ -253,7 +240,9 @@ export default function WorkoutsScreen({
           <Text style={s.title}>{title}</Text>
           <Text style={s.caption}>
             {recordTime(c.record)}
-            {strainScore !== undefined ? ` · Strain ${strainScore.toFixed(1)}` : ''}
+            {strainScore !== undefined
+              ? ` · Strain ${strainScore.toFixed(1)}`
+              : ''}
           </Text>
           <WorkoutMotion
             kind={key ? activityFor(key).kind : 'fitness'}
@@ -306,12 +295,7 @@ export default function WorkoutsScreen({
                       confirming && s.dim,
                     ]}
                   >
-                    <Text
-                      style={[
-                        s.caption,
-                        activeLabel && s.chipTextActive,
-                      ]}
-                    >
+                    <Text style={[s.caption, activeLabel && s.chipTextActive]}>
                       {label}
                     </Text>
                   </Pressable>
@@ -320,7 +304,16 @@ export default function WorkoutsScreen({
             </View>
           </View>
         )}
-        {metricGrid(c.record, false, key)}
+        {key ? (
+          <WorkoutActivityPanel
+            sport={key}
+            record={c.record}
+            now={now}
+            colors={colors}
+          />
+        ) : (
+          metricGrid(c.record, false, key)
+        )}
         <WorkoutRoute
           key={`${String(c.record.date)}:${String(c.record.crc)}`}
           record={c.record}
@@ -426,7 +419,6 @@ export default function WorkoutsScreen({
       ? 'WORKOUT COMPLETE'
       : 'READY WHEN YOU ARE';
   const samples = session?.samples ?? [];
-  const stale = session && recording && now - session.receivedAt > 30000;
   return (
     <View style={s.page}>
       {button('All workouts', back, true, true)}
@@ -441,26 +433,13 @@ export default function WorkoutsScreen({
         </Text>
         <Text style={s.title}>{activity.title}</Text>
         <Text style={s.body}>{activity.subtitle}</Text>
-        <WorkoutMotion
-          kind={activity.kind}
-          colors={colors}
-          playing={foreground && (!session || phase === 'running')}
-          size={150}
-        />
-        <Text style={s.timer}>
-          {session && phase !== 'idle'
-            ? workoutClock(elapsedSeconds(session, now))
-            : '00:00:00'}
-        </Text>
-        <Text style={s.caption}>
-          {phase === 'finished'
-            ? 'Last received session duration'
-            : 'Elapsed time'}
-        </Text>
-        {stale && (
-          <Text style={s.caption}>
-            Waiting for a fresh update from your band.
-          </Text>
+        {!recording && (
+          <WorkoutMotion
+            kind={activity.kind}
+            colors={colors}
+            playing={foreground && !session}
+            size={104}
+          />
         )}
         {!!c.error && (
           <Text accessibilityRole="alert" style={s.errorText}>
@@ -494,7 +473,7 @@ export default function WorkoutsScreen({
               ? 'Start another session'
               : `Start ${activity.title.toLowerCase()}`,
             () => c.control('START', activity.key),
-            c.canControl,
+            c.canStartSport(activity.key),
           )
         )}
         {!c.canControl && (
@@ -504,8 +483,19 @@ export default function WorkoutsScreen({
               : 'Connect your band to start this activity.'}
           </Text>
         )}
+        {connected && c.canControl && !c.canStartSport(activity.key) && (
+          <Text style={s.caption}>
+            Start this activity on the band. This firmware only accepts a
+            generic fitness session from the app.
+          </Text>
+        )}
       </View>
-      {metricGrid(session?.data ?? {}, true, activity.key)}
+      <WorkoutActivityPanel
+        sport={activity.key}
+        session={session}
+        now={now}
+        colors={colors}
+      />
       {activity.outdoor && (session?.route?.length ?? 0) > 1 && (
         <WorkoutRoute
           record={{

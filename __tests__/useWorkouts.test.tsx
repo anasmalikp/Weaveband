@@ -263,7 +263,7 @@ function HarnessWithCloud({
     connected: true,
     visible: true,
     disabled: false,
-    caps: { workouts: true, workoutControl: true },
+    caps: { workouts: true, workoutControl: true, workoutGps: true },
     run,
     cloud,
   });
@@ -277,10 +277,12 @@ test('useWorkouts subscribes to VeepooLiveWorkoutUpdate and phone GPS before STA
     ...api,
     startLocationWatch: startWatch,
     stopLocationWatch: stopWatch,
+    nativeWorkoutTelemetry: true,
   };
   api.deviceCommand.mockReset().mockImplementation(async (_, options) => ({
     control: options.control,
     runState: options.control === 'STOP' ? 'FINISHED' : 'RUNNING',
+    stepCount: 4321,
   }));
   const originalFetch = globalThis.fetch;
   const mockFetch = jest
@@ -316,8 +318,8 @@ test('useWorkouts subscribes to VeepooLiveWorkoutUpdate and phone GPS before STA
     await act(async () => {
       DeviceEventEmitter.emit('BandEvent', {
         type: 'gpsLocation',
-        latitude: 25.2000,
-        longitude: 51.5000,
+        latitude: 25.2,
+        longitude: 51.5,
         speedMps: 1.5,
         accuracyMeters: 5,
         timestampMs: 1000,
@@ -325,7 +327,7 @@ test('useWorkouts subscribes to VeepooLiveWorkoutUpdate and phone GPS before STA
       DeviceEventEmitter.emit('BandEvent', {
         type: 'gpsLocation',
         latitude: 25.2006,
-        longitude: 51.5000,
+        longitude: 51.5,
         speedMps: 1.5,
         accuracyMeters: 5,
         timestampMs: 40000,
@@ -348,7 +350,8 @@ test('useWorkouts subscribes to VeepooLiveWorkoutUpdate and phone GPS before STA
     await act(async () => controller.control('STOP'));
     expect(stopWatch).toHaveBeenCalled();
     const postCall = mockFetch.mock.calls.find(
-      ([url, init]) => String(url).endsWith('/workouts') && init?.method === 'POST',
+      ([url, init]) =>
+        String(url).endsWith('/workouts') && init?.method === 'POST',
     );
     expect(postCall).toBeDefined();
     const body = JSON.parse(String(postCall?.[1]?.body));
@@ -389,4 +392,60 @@ test('START stays running even if legacy SportModelStateData includes DEVICE_FRE
   expect(controller!.session?.phase).toBe('running');
   expect(controller!.active).toBe(true);
   await act(async () => screen.unmount());
+});
+
+test('native live sampling prevents a second JS polling loop while push measurements still update', async () => {
+  const originalState = AppState.currentState;
+  AppState.currentState = 'active';
+  NativeModules.Band = { ...api, nativeWorkoutTelemetry: true };
+  api.deviceCommand.mockReset().mockImplementation(async (_, options) => ({
+    control: options.control,
+    stepCount: 4321,
+  }));
+  jest.useFakeTimers();
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Harness bandKey="native-live" visible />);
+    });
+    await act(async () => controller.choose('OUTDOOR_WALK'));
+    await act(async () => controller.control('START'));
+    expect(controller!.session?.data.stepCount).toBe(0);
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(20000);
+    });
+    expect(
+      api.deviceCommand.mock.calls.filter(
+        ([, options]) => options.control === 'READ',
+      ),
+    ).toHaveLength(0);
+    await act(async () =>
+      DeviceEventEmitter.emit('VeepooLiveWorkoutUpdate', {
+        sportType: 'OUTDOOR_WALK',
+        runState: 'RUNNING',
+        durationSeconds: 20,
+        steps: 30,
+        distanceMeters: 21,
+        measuredAt: Date.now(),
+        clockOnly: false,
+      }),
+    );
+    expect(controller!.session?.data.stepCount).toBe(30);
+    expect(controller!.session?.data.distance).toBe(21);
+    expect(controller!.session?.telemetryAt).toBe(Date.now());
+    await act(async () =>
+      DeviceEventEmitter.emit('BandEvent', {
+        type: 'deviceFeature',
+        kind: 'workout',
+        data: { runState: 'RUNNING', stepCount: 4351 },
+      }),
+    );
+    expect(controller!.session?.data.stepCount).toBe(30);
+    await act(async () => controller.control('STOP'));
+    expect(controller!.session?.data.stepCount).toBe(30);
+  } finally {
+    if (screen) await act(async () => screen.unmount());
+    jest.useRealTimers();
+    AppState.currentState = originalState;
+  }
 });

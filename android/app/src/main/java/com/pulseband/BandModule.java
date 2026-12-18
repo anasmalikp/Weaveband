@@ -24,11 +24,14 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
     values.put("appVersionName", BuildConfig.VERSION_NAME);
     values.put("appVersionCode", BuildConfig.VERSION_CODE);
     values.put("nativeReconnectManaged", true);
+    values.put("nativeWorkoutTelemetry", true);
     values.put("companionPresenceSupported", android.os.Build.VERSION.SDK_INT >= 31);
     return values;
   }
   @ReactMethod public void addListener(String name) {}
   @ReactMethod public void removeListeners(double count) {}
+  @ReactMethod public void getBandStatus(Promise promise) { manager.getBandStatus(promise); }
+  @ReactMethod public void refreshBandStatus(Promise promise) { manager.refreshBandStatus(promise); }
   @ReactMethod public void getWellnessScores(String owner, String device, Promise promise) { manager.getWellnessScores(owner, device, promise); }
   @ReactMethod public void saveWellnessScores(String owner, String device, String json, Promise promise) { manager.saveWellnessScores(owner, device, json, promise); }
   @ReactMethod public void beginBackgroundTransfer(Promise promise) { manager.beginBackgroundTransfer(promise); }
@@ -236,6 +239,12 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   @ReactMethod
   public void readSportGpsData(Promise promise) {
     manager.readSportGpsData(promise);
+  }
+
+  /** Explicit one-shot history read; never called by periodic sync. */
+  @ReactMethod
+  public void readRrHistory(double day, double position, Promise promise) {
+    manager.readRrHistory(day, position, promise);
   }
 
   @ReactMethod

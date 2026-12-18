@@ -38,6 +38,8 @@ final class BandFeatures {
     if (days > 0) historyDays = Math.min(7, days);
   }
 
+  boolean canReadActivityState() { return support != null && support.isSupportAppOpenSport(); }
+
   private java.util.function.Consumer<IntConsumer> stopMeasurement;
   private BandConnectionManager.FeatureRequest safetyRequest, eventRequest;
   private boolean requestedSafety;
@@ -219,6 +221,9 @@ final class BandFeatures {
     m.putBoolean("manualHistory", support.isSupportReadDeviceManual());
     m.putBoolean("workouts", support.isSupportSportModel());
     m.putBoolean("sportModel", support.isSupportSportModel());
+    m.putBoolean("multipleSportModes", support.isSupportMultSportModel());
+    // The SDK enum is a cross-device catalog, not this band's supported count.
+    m.putNull("bandSportModeCount");
     m.putBoolean("agps", support.isSupoortAGPS());
     if (workoutGps == null) m.putNull("workoutGps");
     else m.putBoolean("workoutGps", workoutGps);
@@ -254,10 +259,39 @@ final class BandFeatures {
                   if (session != epoch) return;
                   WritableMap event = Arguments.createMap();
                   event.putString("kind", kind);
-                  event.putMap("data", snapshot(value));
+                  if (kind.equals("bandActivity") && value instanceof Map) {
+                    WritableMap activity = Arguments.createMap();
+                    Object label = ((Map<?, ?>) value).get("label");
+                    if (label instanceof String) activity.putString("label", (String) label);
+                    event.putMap("data", activity);
+                  } else event.putMap("data", snapshot(value));
                   emit.accept("deviceFeature", event);
                 });
     sdk.settingSOSListener(() -> report.accept("sos", null));
+    // Register passive listeners only. Never enable sensors or raw transmission here.
+    sdk.addPPGTestSwitchStatusListener(new IPPGSwitchOperaterListener() {
+      private void status(PPGSwitchStatus value) {
+        if (value == null) return;
+        report.accept("bandActivity", Collections.singletonMap("label",
+            value == PPGSwitchStatus.ALL_OFF ? "Optical measurement mode off" : "Optical measurement mode on"));
+      }
+      @Override public void onPPGSwitchStatusRead(PPGSwitchStatus value) { status(value); }
+      @Override public void onPPGSwitchStatusSetting(PPGSwitchStatus value) { status(value); }
+      @Override public void onPPGSwitchStatusReport(PPGSwitchStatus value) { status(value); }
+    });
+    sdk.setECGAutoReportListener(new IECGAutoReportListener() {
+      private long lastSignalAt;
+      @Override public void onECGAutoReport(int value, TimeData date) {
+        report.accept("bandActivity", Collections.singletonMap("label", "ECG result received from band"));
+      }
+      @Override public void onECGDataReport(int[] samples) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (samples != null && samples.length > 0 && now - lastSignalAt >= 5000) {
+          lastSignalAt = now;
+          report.accept("bandActivity", Collections.singletonMap("label", "ECG signal reported by band"));
+        }
+      }
+    });
     sdk.settingFindPhoneListener(
         new IFindPhonelistener() {
           @Override

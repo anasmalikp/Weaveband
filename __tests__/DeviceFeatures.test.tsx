@@ -768,6 +768,10 @@ test('shows app version in settings', async () => {
   expect(text()).toContain('Band firmware');
   expect(text()).toContain('00.91.01');
   expect(text()).toContain('(5973)');
+  expect(text()).toContain('Sports activities');
+  expect(text()).toContain('Workout modes in this app');
+  expect(text()).toContain('Total modes on your band');
+  expect(text()).toContain('Not reported');
 });
 
 test('Health shows glucose and cholesterol once across overlapping saved snapshots', async () => {

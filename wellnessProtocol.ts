@@ -159,6 +159,15 @@ export function normalizeHealth(
     const at = Date.parse(row.recordedAtUtc);
     if (!Number.isFinite(at) || at > now + 300000 || at < Date.UTC(2000, 0, 1))
       return;
+    if (typeof row.capturedAtUtc === 'string') {
+      const captured = Date.parse(row.capturedAtUtc);
+      if (
+        !Number.isFinite(captured) ||
+        captured > now + 300000 ||
+        captured < Date.UTC(2000, 0, 1)
+      )
+        return;
+    }
     (batch[name] ??= []).push(row);
   };
   const normalize = (record: DeviceRecord) => {
@@ -252,6 +261,9 @@ export function normalizeHealth(
       const minutes = (end - start) / 60000;
       if (
         !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        end > now + 300000 ||
+        start < Date.UTC(2000, 0, 1) ||
         !between(minutes, 1, 1440) ||
         !between(row.totalMinutes, 1, minutes + 1)
       )

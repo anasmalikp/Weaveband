@@ -25,6 +25,8 @@ export type HealthCache = {
 export type SyncStatus = {
   phase: 'idle' | 'syncing' | 'success' | 'error';
   message: string;
+  progress?: number;
+  stage?: string;
 };
 export interface SyncBand {
   getFeatures(): Promise<Capabilities>;
@@ -186,6 +188,39 @@ export class HealthSync {
   private flightEpoch = 0;
   private epoch = 0;
   private cache: HealthCache;
+  private transfer?: {
+    epoch: number;
+    stage: string;
+    start: number;
+    span: number;
+    last: number;
+  };
+
+  /** SDK progress within the currently owned history stage; never an invented timer. */
+  reportProgress(value: number) {
+    const transfer = this.transfer;
+    if (
+      !transfer ||
+      transfer.epoch !== this.epoch ||
+      !this.options.ready() ||
+      !Number.isFinite(value)
+    )
+      return;
+    const progress = Math.max(
+      transfer.last,
+      Math.round(
+        transfer.start +
+          (transfer.span * Math.max(0, Math.min(99, value))) / 100,
+      ),
+    );
+    transfer.last = progress;
+    this.options.status({
+      phase: 'syncing',
+      message: `Syncing ${transfer.stage}…`,
+      stage: transfer.stage,
+      progress,
+    });
+  }
   constructor(
     private readonly options: {
       address: string;
@@ -221,6 +256,7 @@ export class HealthSync {
 
   cancel(message = 'Band disconnected. Saved readings are still available.') {
     this.epoch++;
+    this.transfer = undefined;
     this.options.status({ phase: 'error', message });
   }
 
@@ -240,6 +276,8 @@ export class HealthSync {
     this.options.status({
       phase: 'syncing',
       message: 'Syncing with your band…',
+      progress: 0,
+      stage: 'Preparing',
     });
     const task = this.options
       .exclusive(async () => {
@@ -329,6 +367,7 @@ export class HealthSync {
         }
         if (capabilities.manualHistory === true)
           steps.push(['manual', () => band.deviceCommand('manualHistory', {})]);
+        let completed = 0;
         for (const [dataset, read] of steps) {
           valid();
           if (this.options.yieldRequested?.()) {
@@ -343,8 +382,18 @@ export class HealthSync {
           this.options.status({
             phase: 'syncing',
             message: `Syncing ${dataset}…`,
+            progress: Math.round((completed / steps.length) * 100),
+            stage: dataset,
           });
+          this.transfer = {
+            epoch,
+            stage: dataset,
+            start: Math.round((completed / steps.length) * 100),
+            span: 100 / steps.length,
+            last: Math.round((completed / steps.length) * 100),
+          };
           const value = await read();
+          if (this.transfer?.epoch === epoch) this.transfer = undefined;
           valid();
           const at = Date.now();
           let next = {
@@ -383,6 +432,13 @@ export class HealthSync {
             };
           }
           await save(next);
+          completed++;
+          this.options.status({
+            phase: 'syncing',
+            message: `Saved ${dataset}`,
+            stage: dataset,
+            progress: Math.round((completed / steps.length) * 100),
+          });
         }
         valid();
         await save({ ...this.cache, lastSuccessAt: Date.now() });
@@ -390,6 +446,7 @@ export class HealthSync {
         this.options.status({
           phase: 'success',
           message: 'Your band is up to date.',
+          progress: 100,
         });
       })
       .catch(error => {
@@ -400,6 +457,7 @@ export class HealthSync {
           });
       });
     this.flight = task.finally(() => {
+      if (this.transfer?.epoch === epoch) this.transfer = undefined;
       this.flight = undefined;
     });
     return this.flight;

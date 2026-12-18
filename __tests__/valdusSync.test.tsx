@@ -98,7 +98,7 @@ test('runSequentialValdusSync executes BLE commands sequentially and filters by 
   });
 
   expect(maxConcurrent).toBe(1);
-  expect(order).toEqual(['auth', 'track', 'origin', 'sleep']);
+  expect(order).toEqual(['auth', 'origin', 'sleep']);
   expect(uploaded).toEqual({
     deviceId: 'AA:BB:CC:DD:EE:01',
     deviceModel: 'vanta',
@@ -390,7 +390,7 @@ test('Sleep Coach renders Session 1, Session 2 badges and inter-session awake ga
   });
 });
 
-test('runSequentialValdusSync reads sportSessions for sportModel bands and calls stopSensors on completion', async () => {
+test('history sync reads sport sessions without changing monitoring or stopping recordings', async () => {
   const stopCalls: boolean[] = [];
   const bridge: ValdusNativeBridge = {
     authenticateAndGetCapabilities: async () => ({
@@ -436,5 +436,106 @@ test('runSequentialValdusSync reads sportSessions for sportModel bands and calls
   expect(uploaded.sportSessions[0].calories).toBe(185);
   expect(uploaded.sportSessions[0].avgHeartRateBpm).toBe(136);
   expect(uploaded.sportSessions[0].source).toBe('band_sport');
-  expect(stopCalls).toEqual([false]);
+  expect(stopCalls).toEqual([]);
+});
+
+test('switching bands during raw history prevents the next BLE command and any upload', async () => {
+  let current = true;
+  let release!: (rows: []) => void;
+  let started!: () => void;
+  const entered = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  const bridge: ValdusNativeBridge = {
+    authenticateAndGetCapabilities: jest.fn(async () => ({
+      deviceId: 'old-band',
+    })),
+    enableContinuousTracking: jest.fn(),
+    syncRawOriginData: jest.fn(() => {
+      started();
+      return new Promise<[]>(resolve => {
+        release = resolve;
+      });
+    }),
+    syncRawSleepData: jest.fn(async () => []),
+    stopSensors: jest.fn(),
+  };
+  const upload = jest.fn();
+  const task = runSequentialValdusSync(bridge, {
+    deviceId: 'old-band',
+    isCurrent: () => current,
+    upload,
+  });
+  const outcome = task.catch(error => error);
+  await entered;
+  current = false;
+  release([]);
+  const failure = await outcome;
+  expect(failure).toBeInstanceOf(Error);
+  expect(String(failure)).toContain('Band changed');
+  expect(bridge.syncRawSleepData).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+  expect(bridge.enableContinuousTracking).not.toHaveBeenCalled();
+  expect(bridge.stopSensors).not.toHaveBeenCalled();
+});
+
+test('a mismatched authenticated device cannot be read under another band identity', async () => {
+  const bridge: ValdusNativeBridge = {
+    authenticateAndGetCapabilities: async () => ({ deviceId: 'new-band' }),
+    enableContinuousTracking: jest.fn(),
+    syncRawOriginData: jest.fn(),
+    syncRawSleepData: jest.fn(),
+  };
+  await expect(
+    runSequentialValdusSync(bridge, {
+      deviceId: 'old-band',
+      upload: jest.fn(),
+    }),
+  ).rejects.toThrow('connected band changed');
+  expect(bridge.syncRawOriginData).not.toHaveBeenCalled();
+});
+
+test('future or invalid recording times cannot reject the valid part of a raw batch', async () => {
+  const valid = '2026-12-10T08:00:00.000Z';
+  const future = '2026-12-11T08:00:00.000Z';
+  const checkpoint = jest.fn();
+  const bridge: ValdusNativeBridge = {
+    authenticateAndGetCapabilities: async () => ({
+      deviceId: 'band',
+      ecg: true,
+      sportModel: true,
+    }),
+    enableContinuousTracking: jest.fn(),
+    syncRawOriginData: async () => [
+      { timestamp: valid, heartRateBpm: 70 },
+      { timestamp: future, heartRateBpm: 72 },
+      { timestamp: '1970-01-01T00:00:00Z', heartRateBpm: 73 },
+    ],
+    syncRawSleepData: async () => [
+      {
+        sessionId: 'future-sleep',
+        sessionStartTime: valid,
+        sessionEndTime: future,
+        intervals: [{ startTime: valid, endTime: future, stage: 'light' }],
+      },
+    ],
+    readSportGpsData: async () => [{ startTime: future, durationSeconds: 60 }],
+    setLastSyncedTimestamp: checkpoint,
+  };
+  const upload = jest.fn(async () => ({}));
+  const result = await runSequentialValdusSync(bridge, {
+    deviceId: 'band',
+    now: () => Date.parse('2026-12-10T12:00:00Z'),
+    pendingEcgSpotChecks: [{ timestamp: future }],
+    upload,
+  });
+  expect(result.withheldTimeRecords).toBe(5);
+  expect(result.payload.originBlocks).toEqual([
+    { timestamp: valid, heartRateBpm: 70 },
+  ]);
+  expect(result.payload.sleepSessions).toBeUndefined();
+  expect(result.payload.sportSessions).toBeUndefined();
+  expect(result.payload.ecgSpotChecks).toEqual([]);
+  expect(upload).toHaveBeenCalledWith(result.payload);
+  expect(checkpoint).toHaveBeenCalledWith('band', '2026-12-10T12:00:00.000Z');
 });

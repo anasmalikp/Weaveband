@@ -33,7 +33,11 @@ import {
   type HeartPoint,
   type AutomaticHeartState,
 } from './heartHistory';
-import type { WorkoutSummary } from './workouts';
+import {
+  activities,
+  workoutActivityCounts,
+  type WorkoutSummary,
+} from './workouts';
 import type { SavedDeviceSettings } from './savedSettings';
 import type { SyncedBandSummary, UserProfile } from './cloudSync';
 import WheelPicker from './WheelPicker';
@@ -299,6 +303,7 @@ export default function DeviceFeatures({
   const locked = !connected || disabled;
   const workoutBandAddress = connectedAddress ?? settingsKey;
   const workouts = useWorkouts({
+    deviceAddress: connectedAddress,
     visible: tab === 'Workouts',
     bandKey: settingsKey ?? connectedAddress,
     connected,
@@ -1778,6 +1783,26 @@ export default function DeviceFeatures({
             >
               <Text style={s.buttonText}>Add home screen widget</Text>
             </Pressable>
+          </View>
+          <View style={s.card} testID="settings-sports-activities">
+            <Text style={s.title}>Sports activities</Text>
+            <View style={s.row}>
+              <Text style={s.muted}>Workout modes in this app</Text>
+              <Text style={s.value}>{workoutActivityCounts(caps).app}</Text>
+            </View>
+            <Text style={s.caption}>
+              {activities.map(activity => activity.title).join(' · ')}
+            </Text>
+            <View style={s.row}>
+              <Text style={s.muted}>Total modes on your band</Text>
+              <Text style={s.value}>
+                {workoutActivityCounts(caps).band ?? 'Not reported'}
+              </Text>
+            </View>
+            <Text style={s.caption}>
+              This firmware does not provide a complete supported-sports list.
+              The app’s count is separate from the band’s total.
+            </Text>
           </View>
         </>
       )}

@@ -35,10 +35,12 @@ import org.json.JSONObject;
 final class BandConnectionManager {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private VPOperateManager sdk;
+  private com.inuker.bluetooth.library.BluetoothClient transport;
   private static boolean initialized;
   private boolean ready, scanning, measuring;
   private String address;
   private String selectedAddress;
+  private String releasingAddress;
   private int generation, operation;
   private boolean stopping;
   private boolean disconnecting;
@@ -52,6 +54,7 @@ final class BandConnectionManager {
   private final java.util.concurrent.ExecutorService healthStorage =
       java.util.concurrent.Executors.newSingleThreadExecutor();
   private PwdData authenticatedData;
+  private boolean wearDiagnosticActive;
   private boolean functionReady;
   private BroadcastReceiver phoneReceiver;
 
@@ -64,6 +67,15 @@ final class BandConnectionManager {
   private long workoutStartedAtMs, workoutPausedAtMs, workoutPausedTotalMs, lastSportPacketMs;
   private String workoutLastRunState = "IDLE";
   private int workoutPollTick;
+  private long workoutMetricAt, workoutMovementAt, workoutHeartAt, workoutEmittedAt;
+  private int workoutHeartAttempts;
+  private long workoutHeartStartedAt;
+  private int workoutHeartTicket;
+  private WorkoutTelemetryPolicy.Counter dailyWorkoutSteps = new WorkoutTelemetryPolicy.Counter();
+  private WorkoutTelemetryPolicy.Counter directWorkoutSteps = new WorkoutTelemetryPolicy.Counter();
+  private long directWorkoutMetricAt;
+  private boolean workoutEnergyFromDaily;
+  private boolean workoutCountersAreSessionTotals;
   private final Runnable workoutTelemetryPoll = this::pollWorkoutTelemetry;
   private LocationManager workoutLocationManager;
   private LocationListener workoutLocationListener;
@@ -382,6 +394,23 @@ final class BandConnectionManager {
     String state = data.hasKey("runState") ? data.getString("runState") : "";
     String legacy = data.hasKey("oprateStauts") ? data.getString("oprateStauts") : "";
     String device = data.hasKey("deviceStauts") ? data.getString("deviceStauts") : "";
+    if ("RUNNING".equals(state) || "RESUMING".equals(state) || "OPEN_SUCCESS".equals(legacy) || "DEVICE_HAD_START_BEFORE".equals(device)) {
+      reportedBandActivity = "Band reports a workout in progress";
+      reportedBandActivityAt = System.currentTimeMillis();
+      emitBandStatus();
+    } else if ("PAUSED".equals(state)) {
+      reportedBandActivity = "Band reports a paused workout";
+      reportedBandActivityAt = System.currentTimeMillis();
+      emitBandStatus();
+    } else if ("FINISHED".equals(state) || "CLOSE_SUCCESS".equals(legacy) || "STOP".equals(confirmedControl)) {
+      reportedBandActivity = "Workout ended on band";
+      reportedBandActivityAt = System.currentTimeMillis();
+      emitBandStatus();
+    } else if ("NOT_STARTED".equals(state) || "DEVICE_FREE".equals(device)) {
+      reportedBandActivity = "No active workout reported by band";
+      reportedBandActivityAt = System.currentTimeMillis();
+      emitBandStatus();
+    }
     boolean explicitStartOrPause =
         "START".equals(confirmedControl)
             || "RESUME".equals(confirmedControl)
@@ -500,6 +529,20 @@ final class BandConnectionManager {
     return ready;
   }
 
+  int diagnosticGeneration() { return generation; }
+
+  String diagnosticWearCapability() {
+    return authenticatedData == null ? "UNKNOWN" : String.valueOf(authenticatedData.getWearDetectFunction());
+  }
+
+  boolean acquireWearDiagnostic() {
+    if (!ready || pending != null || measuring || stopping || disconnecting || sendingAlert || workoutActive || wearDiagnosticActive) return false;
+    wearDiagnosticActive = true;
+    return true;
+  }
+
+  void releaseWearDiagnostic() { wearDiagnosticActive = false; }
+
   void detach(ReactApplicationContext context) {
     handler.post(() -> {
       if (bridge.get() != context) return;
@@ -514,6 +557,15 @@ final class BandConnectionManager {
   }
 
   private void emit(String type, WritableMap data) {
+    if (!data.hasKey("address") && address != null) data.putString("address", address);
+    if (type.equals("deviceFeature") && data.hasKey("kind") && "bandActivity".equals(data.getString("kind")) && data.hasKey("data")) {
+      ReadableMap report = data.getMap("data");
+      if (report != null && report.hasKey("label")) {
+        reportedBandActivity = report.getString("label");
+        reportedBandActivityAt = System.currentTimeMillis();
+        emitBandStatus();
+      }
+    }
     if (type.equals("deviceFeature") && data.hasKey("kind") && "workout".equals(data.getString("kind")) && data.hasKey("data")) {
       updateWorkout(data.getMap("data"), null);
     }
@@ -521,6 +573,67 @@ final class BandConnectionManager {
     if (current == null || !current.hasActiveReactInstance()) return;
     data.putString("type", type);
     current.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit("BandEvent", data);
+  }
+
+  private String reportedBandActivity;
+  private long reportedBandActivityAt;
+
+  private WritableMap bandStatusSnapshot() {
+    WritableMap status = Arguments.createMap();
+    status.putBoolean("connected", ready);
+    status.putString("address", address);
+    status.putInt("generation", generation);
+    status.putString("activityLabel", reportedBandActivity);
+    status.putDouble("activityAt", reportedBandActivityAt);
+    return status;
+  }
+
+  private void emitBandStatus() { emit("bandStatus", bandStatusSnapshot()); }
+
+  /** Local snapshot only: no sensor activation or Bluetooth reads. */
+  public void getBandStatus(Promise promise) {
+    handler.post(() -> promise.resolve(bandStatusSnapshot()));
+  }
+
+  /** One optional workout-state read per visible sync; never a recurring poll. */
+  public void refreshBandStatus(Promise promise) {
+    enqueueBle(promise, () -> {
+      if (!features.canReadActivityState() || userStartedWorkout || workoutActive) {
+        promise.resolve(bandStatusSnapshot());
+        handler.post(this::drainBleQueue);
+        return;
+      }
+      if (!begin(promise, true, 4000)) return;
+      final int token = generation, request = operation;
+      // An unsupported status read must not tear down an otherwise working band.
+      handler.removeCallbacks(timeout);
+      timeout = () -> { if (token == generation && request == operation && pending != null) finish(bandStatusSnapshot()); };
+      handler.postDelayed(timeout, 4000);
+      try {
+        sdk.readSportModelState(code -> handler.post(() -> {
+          if (token == generation && request == operation && pending != null && code != Code.REQUEST_SUCCESS)
+            finish(bandStatusSnapshot());
+        }), new ISportModelStateListener() {
+          private void report(SportModelStateData data) {
+            handler.post(() -> {
+              if (token != generation || !ready) return;
+              WritableMap detail = Arguments.createMap();
+              if (data != null) {
+                if (data.getDeviceStauts() != null) detail.putString("deviceStauts", data.getDeviceStauts().name());
+                if (data.getOprateStauts() != null) detail.putString("oprateStauts", data.getOprateStauts().name());
+              } else detail.putString("oprateStauts", "CLOSE_SUCCESS");
+              WritableMap event = Arguments.createMap();
+              event.putString("kind", "workout");
+              event.putMap("data", detail);
+              emit("deviceFeature", event);
+              if (request == operation && pending != null) finish(bandStatusSnapshot());
+            });
+          }
+          @Override public void onSportModelStateChange(SportModelStateData data) { report(data); }
+          @Override public void onSportStopped() { report(null); }
+        });
+      } catch (Exception | LinkageError unsupported) { finish(bandStatusSnapshot()); }
+    });
   }
 
   private void emitRawEvent(String eventName, WritableMap data) {
@@ -538,6 +651,28 @@ final class BandConnectionManager {
   private void emitLiveWorkoutUpdate(ReadableMap sportData) {
     if (!userStartedWorkout && sportData == null) return;
     WritableMap out = Arguments.createMap();
+    out.putString("address", address);
+    if (sportData != null && (readNum(sportData, "heartRate") >= 0 || readNum(sportData, "distance") >= 0
+        || readNum(sportData, "stepCount") >= 0 || readNum(sportData, "calories") >= 0)) {
+      workoutMetricAt = System.currentTimeMillis();
+      if (readNum(sportData, "distance") >= 0 || readNum(sportData, "stepCount") >= 0 || readNum(sportData, "calories") >= 0)
+        directWorkoutMetricAt = workoutMetricAt;
+      if (readNum(sportData, "heartRate") >= 25 && readNum(sportData, "heartRate") <= 240) {
+        if (workoutHeartAt == 0) android.util.Log.i("PulseBand", "Workout heart sample received: sport report");
+        workoutLatestHr = (int) readNum(sportData, "heartRate");
+      }
+      if (readNum(sportData, "distance") >= 0) workoutLatestDistM = readNum(sportData, "distance");
+      if (readNum(sportData, "stepCount") >= 0) workoutLatestSteps = Math.max(workoutLatestSteps,
+          (int) directWorkoutSteps.update((long) readNum(sportData, "stepCount")));
+      if (readNum(sportData, "calories") >= 0) { workoutLatestKcal = readNum(sportData, "calories") / 1000; workoutEnergyFromDaily = false; }
+      if (readNum(sportData, "stepCount") >= 0) workoutMovementAt = workoutMetricAt;
+      if (readNum(sportData, "heartRate") >= 25 && readNum(sportData, "heartRate") <= 240) workoutHeartAt = workoutMetricAt;
+    }
+    out.putDouble("measuredAt", workoutMetricAt);
+    out.putDouble("movementMeasuredAt", workoutMovementAt);
+    out.putDouble("heartMeasuredAt", workoutHeartAt);
+    out.putBoolean("clockOnly", workoutMetricAt <= workoutEmittedAt);
+    workoutEmittedAt = workoutMetricAt;
     if (workoutSport != null) out.putString("sportType", workoutSport);
     String runState =
         sportData != null && sportData.hasKey("runState")
@@ -556,27 +691,29 @@ final class BandConnectionManager {
     }
     if (dur >= 0) out.putDouble("durationSeconds", dur);
 
-    double steps = readNum(sportData, "stepCount");
-    if (steps < 0) steps = workoutLatestSteps;
-    out.putInt("steps", (int) Math.round(steps));
+    double steps = workoutLatestSteps;
+    boolean footSport = "OUTDOOR_WALK".equals(workoutSport) || "OUTDOOR_RUNNING".equals(workoutSport)
+        || "INDOOR_RUNNING".equals(workoutSport) || "HIKE".equals(workoutSport);
+    if (steps >= 0 && (sportData != null || footSport)) out.putInt("steps", (int) Math.round(steps));
 
     double dist = readNum(sportData, "distance");
-    if (dist <= 0 && workoutLatestDistM > 0) dist = workoutLatestDistM;
-    if (dist >= 0) out.putDouble("distanceMeters", dist);
+    if (dist < 0 && workoutLatestDistM >= 0) dist = workoutLatestDistM;
+    if (dist >= 0 && (sportData != null || footSport || workoutCountersAreSessionTotals)) out.putDouble("distanceMeters", dist);
 
     double cal = readNum(sportData, "calories");
     double kcal = cal > 0 ? cal / 1000.0 : readNum(sportData, "kcals");
-    if (kcal <= 0 && workoutLatestKcal > 0) kcal = workoutLatestKcal;
+    if (kcal < 0 && workoutLatestKcal >= 0) kcal = workoutLatestKcal;
     if (kcal >= 0) out.putDouble("calories", kcal);
+    out.putString("energySource", workoutEnergyFromDaily ? "daily_counter_change" : "workout");
 
     double pace = readNum(sportData, "pace");
     double speedMh = readNum(sportData, "speed");
-    double speedKmh = speedMh > 0 ? speedMh / 1000.0 : (pace > 0 ? 3600.0 / pace : 0);
-    out.putDouble("speedKmh", speedKmh);
+    double speedKmh = speedMh >= 0 ? speedMh / 1000.0 : (pace > 0 ? 3600.0 / pace : -1);
+    if (speedKmh >= 0) out.putDouble("speedKmh", speedKmh);
     if (pace > 0) out.putDouble("pace", pace);
 
     double hr = readNum(sportData, "heartRate");
-    int bpm = (hr > 0 && hr <= 240) ? (int) Math.round(hr) : workoutLatestHr;
+    int bpm = (hr >= 25 && hr <= 240) ? (int) Math.round(hr) : workoutLatestHr;
     if (bpm > 0 && bpm <= 240) out.putInt("heartRateBpm", bpm);
 
     if (sportData != null && sportData.hasKey("gpsSignal")) {
@@ -593,25 +730,34 @@ final class BandConnectionManager {
       workoutLatestHr = 0;
       workoutBaselineSteps = -1;
       workoutLatestSteps = 0;
+      dailyWorkoutSteps = new WorkoutTelemetryPolicy.Counter();
+      directWorkoutSteps = new WorkoutTelemetryPolicy.Counter();
       workoutBaselineDistKm = -1;
-      workoutLatestDistM = 0;
+      workoutLatestDistM = -1;
       workoutBaselineKcal = -1;
-      workoutLatestKcal = 0;
+      workoutLatestKcal = -1;
+      workoutMetricAt = workoutMovementAt = workoutHeartAt = workoutEmittedAt = 0;
+      workoutHeartAttempts = 0;
+      workoutHeartStartedAt = 0;
+      workoutHeartTicket++;
+      directWorkoutMetricAt = 0;
+      workoutEnergyFromDaily = false;
+      workoutCountersAreSessionTotals = false;
       workoutLastRunState = "RUNNING";
       workoutPollTick = 0;
       lastSportPacketMs = 0;
       emitLiveWorkoutUpdate(null);
       handler.removeCallbacks(workoutTelemetryPoll);
       handler.postDelayed(this::startWorkoutHeart, 1200);
-      handler.postDelayed(workoutTelemetryPoll, 1500);
+      handler.postDelayed(workoutTelemetryPoll, 500);
     } else if ("PAUSE".equals(control)) {
       workoutPausedAtMs = SystemClock.elapsedRealtime();
       workoutLastRunState = "PAUSED";
       handler.removeCallbacks(workoutTelemetryPoll);
-      workoutHeartActive = false;
-      stopHeartInternal(null, true);
+      if (workoutHeartActive) { workoutHeartActive = false; stopHeartInternal(null, true); }
       emitLiveWorkoutUpdate(null);
     } else if ("RESUME".equals(control)) {
+      workoutHeartAttempts = 0;
       if (workoutPausedAtMs > 0) {
         workoutPausedTotalMs += Math.max(0, SystemClock.elapsedRealtime() - workoutPausedAtMs);
         workoutPausedAtMs = 0;
@@ -622,6 +768,7 @@ final class BandConnectionManager {
       handler.postDelayed(this::startWorkoutHeart, 1000);
       handler.postDelayed(workoutTelemetryPoll, 1500);
     } else if ("STOP".equals(control)) {
+      if (workoutHeartActive) { workoutHeartActive = false; stopHeartInternal(null, true); }
       stopWorkoutTelemetryState();
       stopLocationWatchInternal();
     }
@@ -640,7 +787,16 @@ final class BandConnectionManager {
   }
 
   private void startWorkoutHeart() {
-    if (!ready || !initialized || !userStartedWorkout || workoutHeartActive || measuring) return;
+    if (!foreground || !ready || !initialized || !userStartedWorkout || !workoutActive || "PAUSED".equals(workoutLastRunState) || workoutHeartActive || measuring || pending != null
+        || !WorkoutTelemetryPolicy.mayStartHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt, workoutHeartAttempts)) return;
+    if (!begin(silentPromise(), true, 4000)) return;
+    final int request = operation;
+    handler.removeCallbacks(timeout);
+    timeout = () -> { workoutHeartActive = false; if (request == operation && pending != null) finish(null); };
+    handler.postDelayed(timeout, 4000);
+    workoutHeartAttempts++;
+    workoutHeartStartedAt = System.currentTimeMillis();
+    final int heartTicket = ++workoutHeartTicket;
     workoutHeartActive = true;
     final int token = generation;
     try {
@@ -648,69 +804,116 @@ final class BandConnectionManager {
           code ->
               handler.post(
                   () -> {
-                    if (token != generation || !workoutHeartActive) return;
+                    if (token != generation || heartTicket != workoutHeartTicket || !workoutHeartActive) return;
                     if (code != Code.REQUEST_SUCCESS) {
+                      workoutHeartActive = false;
                       android.util.Log.w("PulseBand", "Workout startDetectHeart write code=" + code);
                     }
+                    if (request == operation && pending != null) finish(null);
                   }),
           data ->
               handler.post(
                   () -> {
-                    if (token != generation || !userStartedWorkout || !workoutHeartActive || data == null) return;
+                    if (token != generation || heartTicket != workoutHeartTicket || !userStartedWorkout || !workoutHeartActive || data == null) return;
                     int bpm = data.getData();
-                    if (bpm > 0 && bpm <= 240) {
+                    if (WorkoutTelemetryPolicy.validHeart(bpm, String.valueOf(data.getHeartStatus()))) {
+                      if (workoutHeartAt == 0) android.util.Log.i("PulseBand", "Workout heart sample received: live sensor");
                       workoutLatestHr = bpm;
+                      workoutMetricAt = workoutHeartAt = System.currentTimeMillis();
                       emitLiveWorkoutUpdate(null);
                     }
                   }));
     } catch (Exception e) {
       workoutHeartActive = false;
+      if (request == operation && pending != null) finish(null);
     }
   }
 
+  private void stopStalledWorkoutHeart() {
+    if (!begin(silentPromise(), true, 4000)) return;
+    final int token = generation, request = operation;
+    workoutHeartActive = false;
+    workoutHeartTicket++;
+    handler.removeCallbacks(timeout);
+    timeout = () -> { if (token == generation && request == operation && pending != null) finish(null); };
+    handler.postDelayed(timeout, 4000);
+    android.util.Log.i("PulseBand", "Workout heart stream stalled; bounded recovery attempt=" + workoutHeartAttempts);
+    try {
+      sdk.stopDetectHeart(code -> handler.post(() -> {
+        if (token == generation && request == operation && pending != null) finish(null);
+      }));
+    } catch (Exception ignored) { if (request == operation && pending != null) finish(null); }
+  }
+
   private void pollWorkoutTelemetry() {
-    if (!ready || !initialized || !userStartedWorkout || !workoutActive || "PAUSED".equals(workoutLastRunState)) {
+    if (!foreground || !ready || !initialized || !userStartedWorkout || !workoutActive || "PAUSED".equals(workoutLastRunState)) {
       return;
     }
     final int token = generation;
     workoutPollTick++;
+    if (pending == null && !measuring && workoutHeartActive
+        && WorkoutTelemetryPolicy.staleHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt)) {
+      // An ACK is not a measurement. Stop our stalled sensor before any bounded retry.
+      stopStalledWorkoutHeart();
+      handler.postDelayed(workoutTelemetryPoll, 5000);
+      return;
+    }
+    if (workoutPollTick > 1 && pending == null && !measuring && !workoutHeartActive
+        && WorkoutTelemetryPolicy.mayStartHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt, workoutHeartAttempts)) {
+      startWorkoutHeart();
+      handler.postDelayed(workoutTelemetryPoll, 5000);
+      return;
+    }
     if (pending == null && !measuring && !stopping) {
+      if (features.supportsSportStatus() && workoutSport != null && workoutPollTick % 2 == 0
+          && SystemClock.elapsedRealtime() - lastSportPacketMs >= 7000) {
+        WritableMap options = Arguments.createMap();
+        options.putString("sport", workoutSport);
+        options.putString("control", "READ");
+        deviceCommand("workout", options, silentPromise());
+        handler.postDelayed(workoutTelemetryPoll, 5000);
+        return;
+      }
+      if (!begin(silentPromise(), true, 4000)) { handler.postDelayed(workoutTelemetryPoll, 5000); return; }
+      final int request = operation;
+      handler.removeCallbacks(timeout);
+      timeout = () -> { if (token == generation && request == operation && pending != null) finish(null); };
+      handler.postDelayed(timeout, 4000);
       try {
         sdk.readSportStep(
-            code -> {},
+            code -> handler.post(() -> { if (token == generation && request == operation && pending != null && code != Code.REQUEST_SUCCESS) finish(null); }),
             new ISportDataListener() {
               @Override
               public void onSportDataChange(SportData data) {
                 handler.post(
                     () -> {
-                      if (token != generation || !userStartedWorkout || data == null) return;
+                      if (token != generation || request != operation || pending == null || !userStartedWorkout || data == null) return;
                       if (workoutBaselineSteps < 0) {
                         workoutBaselineSteps = data.getStep();
                         workoutBaselineDistKm = data.getDis();
                         workoutBaselineKcal = data.getKcal();
                       }
-                      workoutLatestSteps = Math.max(0, data.getStep() - workoutBaselineSteps);
-                      workoutLatestDistM = Math.max(0.0, (data.getDis() - workoutBaselineDistKm) * 1000.0);
-                      workoutLatestKcal = Math.max(0.0, data.getKcal() - workoutBaselineKcal);
+                      if (System.currentTimeMillis() - directWorkoutMetricAt > 15000) {
+                        boolean sessionTotals = data.getCalcType() == 2;
+                        workoutCountersAreSessionTotals = sessionTotals;
+                        workoutLatestSteps = Math.max(workoutLatestSteps, (int) dailyWorkoutSteps.update(data.getStep()));
+                        workoutLatestDistM = Math.max(0.0, (data.getDis() - (sessionTotals ? 0 : workoutBaselineDistKm)) * 1000.0);
+                        workoutLatestKcal = Math.max(0.0, data.getKcal() - (sessionTotals ? 0 : workoutBaselineKcal));
+                        workoutEnergyFromDaily = !sessionTotals;
+                        workoutMetricAt = workoutMovementAt = System.currentTimeMillis();
+                      }
                       emitLiveWorkoutUpdate(null);
+                      finish(null);
+                      if (!workoutHeartActive)
+                        handler.postDelayed(BandConnectionManager.this::startWorkoutHeart, 300);
                     });
               }
             });
-      } catch (Exception ignored) {
-      }
-      if (workoutPollTick % 2 == 0
-          && features.supportsSportStatus()
-          && workoutSport != null
-          && SystemClock.elapsedRealtime() - lastSportPacketMs >= 3000) {
-        WritableMap options = Arguments.createMap();
-        options.putString("sport", workoutSport);
-        options.putString("control", "READ");
-        deviceCommand("workout", options, silentPromise());
-      }
+      } catch (Exception ignored) { if (request == operation && pending != null) finish(null); }
     } else {
       emitLiveWorkoutUpdate(null);
     }
-    handler.postDelayed(workoutTelemetryPoll, 2000);
+    handler.postDelayed(workoutTelemetryPoll, 5000);
   }
 
   public void startLocationWatch(double intervalMs, Promise promise) {
@@ -810,6 +1013,7 @@ final class BandConnectionManager {
     if (address != null) m.putString("address", address);
     android.util.Log.i("PulseBand", "Connection state: " + value);
     emit("state", m);
+    emitBandStatus();
     if (service != null && serviceRequested) service.showState(ready, retriesPaused, workoutActive, preferences.callAlerts());
   }
 
@@ -846,11 +1050,14 @@ final class BandConnectionManager {
     // React Native creates modules on a worker thread. The SDK's listener owns
     // a Handler, so construct it here, on the main looper, after permissions.
     if (sdk == null) sdk = VPOperateManager.getInstance();
+    if (transport == null) transport = new com.inuker.bluetooth.library.BluetoothClient(c);
     if (!initialized) {
       sdk.init(c);
       sdk.setDeviceShowConfirm(false);
       initialized = true;
     }
+    // Reconnection has one owner: this manager's bounded, address-scoped policy.
+    sdk.setAutoConnectBTBySdk(false);
   }
 
   private boolean begin(Promise promise, boolean requiresReady, int milliseconds) {
@@ -860,7 +1067,8 @@ final class BandConnectionManager {
       promise.reject("BLUETOOTH", e.getMessage());
       return false;
     }
-    if (pending != null || sendingAlert || stopping || disconnecting || (measuring && requiresReady)) {
+    if (pending != null || sendingAlert || stopping || disconnecting || (measuring && requiresReady)
+        || (wearDiagnosticActive && requiresReady)) {
       promise.reject("BUSY", "Wait for the current operation to finish.");
       return false;
     }
@@ -917,6 +1125,9 @@ final class BandConnectionManager {
     alertTimeout = null;
     authenticatedData = null;
     functionReady = false;
+    wearDiagnosticActive = false;
+    reportedBandActivity = null;
+    reportedBandActivityAt = 0;
     features.reset();
     sleepHistoryDays = 3;
     ready = false;
@@ -928,13 +1139,17 @@ final class BandConnectionManager {
     handler.removeCallbacks(measurementLimit);
     fail("DISCONNECTED", message);
     String previousAddress = address;
+    if (previousAddress != null) releasingAddress = previousAddress;
     address = null;
     if (initialized) {
       if (previousAddress != null)
         sdk.unregisterConnectStatusListener(previousAddress, connectionListener);
       try {
         sdk.stopScanDevice();
-        sdk.disconnectWatch(code -> {});
+        // disconnectWatch schedules a delayed disconnect using the SDK's mutable
+        // current address. A new selection within 500ms would disconnect the NEW
+        // band and leave the old transport open. Always close the captured MAC.
+        if (previousAddress != null && transport != null) transport.disconnect(previousAddress);
       } catch (Exception ignored) {
       }
     }
@@ -1026,9 +1241,12 @@ final class BandConnectionManager {
           cancelRetry();
           // An explicit selection supersedes an automatic attempt for the previous band.
           selectedAddress = mac;
+          BandCompanionSetup.stopObserving(context);
           explicitStop = true;
           if (address != null || pending != null) reset("Switching band connection");
+          afterTransportReleased(mac, releasingAddress, generation, SystemClock.elapsedRealtime() + 3000, promise, () -> {
           if (!begin(promise, false, 35000)) return;
+          releasingAddress = null;
           explicitStop = false;
           retriesPaused = false;
           cancelRetry();
@@ -1153,7 +1371,30 @@ final class BandConnectionManager {
                             password,
                             true);
                       }));
+          });
         });
+  }
+
+  private void afterTransportReleased(String selected, String previous, int selectionGeneration,
+      long deadline, Promise promise, Runnable connect) {
+    if (selectionGeneration != generation || !selected.equals(selectedAddress)) {
+      promise.reject("SUPERSEDED", "Another band was selected.");
+      return;
+    }
+    boolean released = previous == null || transport == null;
+    if (!released) {
+      try { released = transport.getConnectStatus(previous) == BluetoothProfile.STATE_DISCONNECTED; }
+      catch (Exception ignored) { released = false; }
+    }
+    if (!released && SystemClock.elapsedRealtime() < deadline) {
+      handler.postDelayed(() -> afterTransportReleased(selected, previous, selectionGeneration, deadline, promise, connect), 100);
+      return;
+    }
+    if (!released) {
+      promise.reject("RELEASING", "The previous band's connection is still closing. Try connecting again in a moment.");
+      return;
+    }
+    connect.run();
   }
 
   private void completeAuthentication(int token, String mac, String password) {
@@ -1532,9 +1773,19 @@ final class BandConnectionManager {
   public void deviceCommand(String action, ReadableMap options, Promise promise) {
     handler.post(
         () -> {
+          if (action.equals("workout") && pending != null) {
+            bleQueue.add(new QueuedBleTask(promise, () -> deviceCommand(action, options, promise)));
+            return;
+          }
+          final boolean liveRead = action.equals("workout") && options != null && options.hasKey("control") && "READ".equals(options.getString("control"));
           int deadline =
-              action.equals("measure") ? 90000 : action.endsWith("History") ? 60000 : 12000;
+              liveRead ? 4000 : action.equals("measure") ? 90000 : action.endsWith("History") || action.equals("rawOriginData") ? 60000 : 12000;
           if (!begin(promise, true, deadline)) return;
+          if (liveRead) {
+            handler.removeCallbacks(timeout);
+            timeout = () -> fail("LIVE_READ", "Waiting for a workout update from the band.");
+            handler.postDelayed(timeout, 4000);
+          }
           android.util.Log.i("PulseBand", "Command: " + action);
           if (action.equals("workout") && options != null && options.hasKey("control")) {
             String ctrl = options.getString("control");
@@ -1589,8 +1840,11 @@ final class BandConnectionManager {
           if (options.hasKey("sport")) workoutSport = options.getString("sport");
           String ctrl = options.getString("control");
           updateWorkout((ReadableMap) result, ctrl);
+          if ("STOP".equals(ctrl)) emitLiveWorkoutUpdate((ReadableMap) result);
           if ("START".equals(ctrl) || "PAUSE".equals(ctrl) || "RESUME".equals(ctrl) || "STOP".equals(ctrl)) {
             startWorkoutSessionTelemetry(ctrl);
+            if ("START".equals(ctrl) && readNum((ReadableMap) result, "stepCount") >= 0)
+              directWorkoutSteps.update((long) readNum((ReadableMap) result, "stepCount"));
           } else {
             emitLiveWorkoutUpdate((ReadableMap) result);
           }
@@ -2371,6 +2625,108 @@ final class BandConnectionManager {
     enqueueBle(promise, () -> deviceCommand("enableContinuousTracking", Arguments.createMap(), promise));
   }
 
+  private long lastRrProbeAt;
+
+  /** Reads existing storage only. No sensor settings, streams, or retries are enabled. */
+  public void readRrHistory(double requestedDay, double requestedPosition, Promise promise) {
+    if (!Double.isFinite(requestedDay) || requestedDay != Math.rint(requestedDay)
+        || requestedDay < 0 || requestedDay > 2 || !Double.isFinite(requestedPosition)
+        || requestedPosition != Math.rint(requestedPosition) || requestedPosition < 0 || requestedPosition > 1440) {
+      promise.reject("RR_ARGUMENT", "Choose today, yesterday, or the day before and a block from 0 to 1440.");
+      return;
+    }
+    final long queuedAt = SystemClock.elapsedRealtime();
+    enqueueBle(promise, () -> {
+      long now = SystemClock.elapsedRealtime();
+      if (!foreground || now - queuedAt > 15000) {
+        promise.reject("RR_NOT_VISIBLE", "Keep the app open and wait for the current sync to finish before testing RR history.");
+        handler.post(this::drainBleQueue);
+        return;
+      }
+      if (lastRrProbeAt != 0 && now - lastRrProbeAt < 30000) {
+        promise.reject("RR_COOLDOWN", "Wait 30 seconds between one-shot RR reads.");
+        handler.post(this::drainBleQueue);
+        return;
+      }
+      if (!begin(promise, true, 20000)) return;
+      lastRrProbeAt = now;
+      final int token = generation, request = operation;
+      final long started = now;
+      final com.veepoo.protocol.model.DayState day = com.veepoo.protocol.model.DayState.values()[(int) requestedDay];
+      final LinkedHashMap<String, RRIntervalData> blocks = new LinkedHashMap<>();
+      final int[] samples = {0};
+      final boolean[] capped = {false};
+      final Runnable complete = () -> {
+        if (token != generation || request != operation || pending == null) return;
+        WritableMap result = Arguments.createMap();
+        WritableArray records = Arguments.createArray();
+        for (RRIntervalData block : blocks.values()) {
+          WritableMap row = Arguments.createMap();
+          row.putInt("blockNumber", block.getBlockNumber());
+          row.putInt("totalBlocks", block.getTotalBlock());
+          row.putInt("dayState", block.getDayState());
+          RecordedTime.local(row, block.getDate());
+          WritableArray values = Arguments.createArray();
+          if (block.getData() != null) for (int value : block.getData()) values.pushInt(value);
+          row.putArray("rawIntervals", values);
+          records.pushMap(row);
+        }
+        result.putString("firmware", authenticatedData == null ? "unknown" : authenticatedData.getDeviceVersion());
+        result.putInt("deviceNumber", authenticatedData == null ? 0 : authenticatedData.getDeviceNumber());
+        result.putString("requestedDay", day.name());
+        result.putInt("position", (int) requestedPosition);
+        result.putString("unit", "unverified-sdk-unit");
+        result.putBoolean("complete", !capped[0]);
+        result.putDouble("elapsedMs", SystemClock.elapsedRealtime() - started);
+        result.putArray("blocks", records);
+        blocks.clear();
+        finish(result);
+        if (capped[0]) reset("RR history read stopped at its safety limit");
+      };
+      // Preserve any partial packets while ending the radio transfer at 20s.
+      // Reset invalidates late callbacks and cancels the vendor operation.
+      handler.removeCallbacks(timeout);
+      timeout = () -> { capped[0] = true; complete.run(); };
+      handler.postDelayed(timeout, 20000);
+      IRRIntervalProgressListener listener = new IRRIntervalProgressListener() {
+        private void accept(RRIntervalData row) {
+          if (row == null || capped[0]) return;
+          String key = row.getBlockNumber() + ":" + String.valueOf(row.getDate());
+          if (blocks.containsKey(key)) return;
+          int count = row.getData() == null ? 0 : row.getData().length;
+          if (blocks.size() >= 1440 || count > 600 || samples[0] + count > 86400) {
+            capped[0] = true;
+            return;
+          }
+          blocks.put(key, row);
+          samples[0] += count;
+        }
+        @Override public void onReadRRIntervalProgressChanged(float progress, RRIntervalData row) {
+          handler.post(() -> {
+            if (token != generation || request != operation || pending == null) return;
+            accept(row);
+            if (capped[0]) complete.run();
+          });
+        }
+        @Override public void onReadRRIntervalComplete(com.veepoo.protocol.model.DayState returnedDay, java.util.List<RRIntervalData> rows) {
+          handler.post(() -> {
+            if (token != generation || request != operation || pending == null || returnedDay != day) return;
+            if (rows != null) for (RRIntervalData row : rows) accept(row);
+            complete.run();
+          });
+        }
+      };
+      try {
+        sdk.readRRIntervalByDay(code -> handler.post(() -> {
+          if (token == generation && request == operation && pending != null && code != Code.REQUEST_SUCCESS)
+            fail("RR_WRITE", "RR-history request was not accepted (code " + code + ").");
+        }), listener, day, (int) requestedPosition);
+      } catch (Exception error) {
+        fail("RR_HISTORY", "The SDK could not read RR history: " + error.getMessage());
+      }
+    });
+  }
+
   public void syncRawOriginData(double days, Promise promise) {
     enqueueBle(
         promise,
@@ -2566,6 +2922,12 @@ final class BandConnectionManager {
   void onHostResume() {
     handler.post(() -> {
       foreground = true;
+      if (userStartedWorkout && workoutActive && !"PAUSED".equals(workoutLastRunState)) {
+        workoutHeartAttempts = 0;
+        handler.removeCallbacks(workoutTelemetryPoll);
+        handler.postDelayed(workoutTelemetryPoll, 500);
+        handler.postDelayed(this::startWorkoutHeart, 1000);
+      }
       retriesPaused = false;
       retryAttempt = 0;
       registerCallReceiver();
@@ -2577,6 +2939,8 @@ final class BandConnectionManager {
   void onHostPause() {
     handler.post(() -> {
       foreground = false;
+      handler.removeCallbacks(workoutTelemetryPoll);
+      if (workoutHeartActive) { workoutHeartActive = false; stopHeartInternal(null, true); }
       stopScan();
       if (!userStartedWorkout) {
         stopHeartInternal(null, true);

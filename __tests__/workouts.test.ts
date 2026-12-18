@@ -7,6 +7,9 @@ import {
   workoutPhase,
   workoutRoute,
   workoutGpsSupport,
+  workoutCadence,
+  workoutActivityCounts,
+  canStartSport,
 } from '../workouts';
 
 test('GPS support uses band workout evidence, never AGPS alone or an empty history', () => {
@@ -171,12 +174,24 @@ test('applyPhoneGpsLocation and applyLiveWorkoutUpdate fuse phone GPS with BLE h
   )!;
   const gps1 = applyPhoneGpsLocation(
     started,
-    { latitude: 25.2000, longitude: 51.5000, speedMps: 1.4, accuracyMeters: 8, timestampMs: 2000 },
+    {
+      latitude: 25.2,
+      longitude: 51.5,
+      speedMps: 1.4,
+      accuracyMeters: 8,
+      timestampMs: 2000,
+    },
     2000,
   )!;
   const gps2 = applyPhoneGpsLocation(
     gps1,
-    { latitude: 25.2005, longitude: 51.5000, speedMps: 1.6, accuracyMeters: 8, timestampMs: 32000 },
+    {
+      latitude: 25.2005,
+      longitude: 51.5,
+      speedMps: 1.6,
+      accuracyMeters: 8,
+      timestampMs: 32000,
+    },
     32000,
   )!;
   expect(gps2.gpsDistanceMeters).toBeGreaterThan(50);
@@ -209,7 +224,7 @@ test('applyPhoneGpsLocation and applyLiveWorkoutUpdate fuse phone GPS with BLE h
   expect(metrics.find(m => m.key === 'strain')?.value).toBeDefined();
 });
 
-test('applyLiveWorkoutUpdate derives step-based distance and speed for indoor workouts when band distance is zero', () => {
+test('live indoor distance remains the reported zero instead of a guessed stride distance', () => {
   const started = applyWorkoutReport(
     undefined,
     { control: 'START' },
@@ -232,6 +247,78 @@ test('applyLiveWorkoutUpdate derives step-based distance and speed for indoor wo
     'INDOOR_RUNNING',
     61000,
   )!;
-  expect(live.data.distance).toBe(152); // 160 * 0.95m
-  expect(Number(live.data.speed)).toBeGreaterThan(8000);
+  expect(live.data.distance).toBe(0);
+  expect(live.data.speed).toBe(0);
+  expect(live.data.stepCount).toBe(160);
+});
+
+test('clock ticks cannot refresh sensor freshness or duplicate a pulse sample', () => {
+  const first = applyLiveWorkoutUpdate(
+    undefined,
+    {
+      runState: 'RUNNING',
+      durationSeconds: 5,
+      heartRateBpm: 110,
+      heartMeasuredAt: 5000,
+      measuredAt: 5000,
+    },
+    'OUTDOOR_WALK',
+    5000,
+  )!;
+  const clockOnly = applyLiveWorkoutUpdate(
+    first,
+    {
+      runState: 'RUNNING',
+      durationSeconds: 20,
+      heartRateBpm: 110,
+      heartMeasuredAt: 5000,
+      measuredAt: 5000,
+      clockOnly: true,
+    },
+    'OUTDOOR_WALK',
+    20000,
+  )!;
+  expect(clockOnly.seconds).toBe(20);
+  expect(clockOnly.telemetryAt).toBe(5000);
+  expect(clockOnly.samples).toEqual(first.samples);
+});
+
+test('cadence uses actual counter intervals and rejects resets or long gaps', () => {
+  const session = applyWorkoutReport(
+    undefined,
+    { runState: 'RUNNING' },
+    'OUTDOOR_RUNNING',
+    1000,
+  )!;
+  expect(workoutCadence(session)).toBeUndefined();
+  session.movementSamples = [
+    { at: 1000, steps: 10 },
+    { at: 11000, steps: 30 },
+  ];
+  expect(workoutCadence(session)).toBe(120);
+  session.movementSamples[1].steps = 5;
+  expect(workoutCadence(session)).toBeUndefined();
+  session.movementSamples = [
+    { at: 1000, steps: 10 },
+    { at: 61000, steps: 30 },
+  ];
+  expect(workoutCadence(session)).toBeUndefined();
+});
+
+test('app modes are counted separately from an unknown or invalid band total', () => {
+  expect(workoutActivityCounts({})).toEqual({ app: 7, band: undefined });
+  expect(workoutActivityCounts({ bandSportModeCount: 20 })).toEqual({
+    app: 7,
+    band: 20,
+  });
+  expect(
+    workoutActivityCounts({ bandSportModeCount: -1 }).band,
+  ).toBeUndefined();
+});
+
+test('legacy generic workout support cannot silently start a different selected activity', () => {
+  const caps = { legacyWorkoutControl: true, multipleSportModes: false };
+  expect(canStartSport(caps, 'YOGA')).toBe(false);
+  expect(canStartSport(caps, 'FITNESS')).toBe(true);
+  expect(canStartSport({ ...caps, workoutControl: true }, 'YOGA')).toBe(true);
 });

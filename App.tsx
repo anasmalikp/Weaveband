@@ -62,6 +62,8 @@ import {
   type UploadStatus,
 } from './wellnessSync';
 import BandConnection from './BandConnection';
+import BandStatusCard, { type ReportedBandStatus } from './BandStatusCard';
+import WearDetectionTest from './WearDetectionTest';
 import { bandDisplayName } from './bandName';
 import {
   HealthSync,
@@ -130,6 +132,8 @@ type Activity = {
   calories: number;
 };
 type BandEvent =
+  | ({ type: 'bandStatus' } & ReportedBandStatus)
+  | { type: 'featureProgress'; kind: string; progress: number }
   | {
       type: 'sleepProgress';
       progress: number;
@@ -161,6 +165,8 @@ type BandEvent =
       status: string;
     };
 interface BandAPI extends SyncBand {
+  getBandStatus?(): Promise<ReportedBandStatus>;
+  refreshBandStatus?(): Promise<ReportedBandStatus>;
   nativeReconnectManaged?: boolean;
   companionPresenceSupported?: boolean;
   requestCompanionAssociation?(): Promise<boolean>;
@@ -228,6 +234,7 @@ function Dashboard() {
   const { s, colors, isDark } = useContext(ThemeContext);
   type Page = FeaturePage | 'Home' | 'Band' | WellnessPage;
   const [page, setCurrentPage] = useState<Page>('Home');
+  const [wearTestOpen, setWearTestOpen] = useState(false);
   const window = useWindowDimensions();
   const [viewportWidth, setViewportWidth] = useState(window.width);
   const pagePadding = viewportWidth < 380 ? 12 : viewportWidth >= 768 ? 28 : 20;
@@ -308,6 +315,7 @@ function Dashboard() {
   const autoWanted = useRef(false);
   const mounted = useRef(true);
   const reconnecting = useRef(false);
+  const startupReconnectKey = useRef<string | undefined>(undefined);
   const preferenceRequest = useRef(0);
   const initialReadRef = useRef<() => Promise<void>>(async () => {});
   const reconnectRef = useRef<(manual?: boolean) => Promise<void>>(
@@ -404,6 +412,19 @@ function Dashboard() {
   const [updated, setUpdated] = useState<string>();
   const [healthCache, setHealthCache] = useState<HealthCache>();
   const [bandFirmware, setBandFirmware] = useState<string>();
+  const [reportedBandStatus, setReportedBandStatus] =
+    useState<ReportedBandStatus>();
+  const desiredAddress = useRef<string | undefined>(undefined);
+  const selectingBand = useRef(false);
+  const initialFlight = useRef<
+    { token: number; address?: string; promise: Promise<void> } | undefined
+  >(undefined);
+  const basicSyncError = useRef<string | undefined>(undefined);
+  const basicSyncPaused = useRef(false);
+  const syncSegment = useRef<'basic' | 'raw' | 'scores'>('basic');
+  const rawProgressWindow = useRef<{ start: number; end: number } | undefined>(
+    undefined,
+  );
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     phase: 'idle',
     message: 'Saved readings appear here while your band is offline.',
@@ -838,7 +859,40 @@ function Dashboard() {
     mounted.current = true;
     const events = new NativeEventEmitter(NativeModules.Band);
     const subscription = events.addListener('BandEvent', payload => {
-      const event = payload as BandEvent;
+      const event = payload as BandEvent & { address?: string };
+      if (
+        event.type !== 'device' &&
+        event.address &&
+        desiredAddress.current &&
+        event.address.toLowerCase() !== desiredAddress.current.toLowerCase()
+      )
+        return;
+      if (event.type === 'bandStatus') setReportedBandStatus(event);
+      if (event.type === 'featureProgress' || event.type === 'sleepProgress') {
+        if (syncSegment.current === 'basic')
+          syncController.current?.reportProgress(event.progress);
+        else if (
+          syncSegment.current === 'raw' &&
+          initialFlight.current?.token === session.current &&
+          rawProgressWindow.current
+        ) {
+          const progressWindow = rawProgressWindow.current;
+          const progress = Math.round(
+            progressWindow.start +
+              ((progressWindow.end - progressWindow.start) *
+                Math.max(0, Math.min(99, event.progress))) /
+                100,
+          );
+          setSyncStatus(previous =>
+            previous.phase === 'syncing'
+              ? {
+                  ...previous,
+                  progress: Math.max(previous.progress ?? 0, progress),
+                }
+              : previous,
+          );
+        }
+      }
       if (event.type === 'info') {
         setBandFirmware(
           event.deviceTestVersion
@@ -853,12 +907,28 @@ function Dashboard() {
           setDisconnectNotice(undefined);
           retryAttempts.current = 0;
           clearTimeout(retryTimer.current);
-          initialReadRef.current().catch(() => {});
+          const token = session.current;
+          restoreRef
+            .current()
+            .then(() => {
+              if (
+                mounted.current &&
+                token === session.current &&
+                connectedRef.current
+              )
+                initialReadRef.current().catch(() => {});
+            })
+            .catch(() => {});
         }
         if (event.state === 'disconnected') {
+          setReportedBandStatus(undefined);
           setBandFirmware(undefined);
+          if (selectingBand.current) {
+            setState('connecting');
+            return;
+          }
           syncController.current?.cancel();
-          session.current++;
+          if (!selectingBand.current) session.current++;
           requestQueue.current = Promise.resolve();
           foregroundRequests.current = 0;
           setBusy(false);
@@ -929,15 +999,7 @@ function Dashboard() {
     restoreRef
       .current()
       .then(saved => {
-        if (
-          saved &&
-          saved.autoReconnect &&
-          !saved.connected &&
-          mounted.current &&
-          !band.nativeReconnectManaged
-        )
-          reconnectRef.current().catch(() => {});
-        else if (saved?.connected && mounted.current) {
+        if (saved?.connected && mounted.current) {
           connectedRef.current = true;
           setState('connected');
           initialReadRef.current().catch(() => {});
@@ -954,6 +1016,30 @@ function Dashboard() {
       syncController.current?.cancel();
     };
   }, []);
+  useEffect(() => {
+    // The account and remembered band load independently. Wait for both instead
+    // of losing the one startup reconnect when account loading finishes later.
+    if (!account?.token) {
+      startupReconnectKey.current = undefined;
+      return;
+    }
+    if (
+      band?.nativeReconnectManaged ||
+      !remembered?.autoReconnect ||
+      !autoWanted.current ||
+      connectedRef.current
+    )
+      return;
+    const key = `${account.user.id}:${remembered.address}`;
+    if (startupReconnectKey.current === key) return;
+    startupReconnectKey.current = key;
+    reconnectRef.current().catch(() => {});
+  }, [
+    account?.token,
+    account?.user.id,
+    remembered?.address,
+    remembered?.autoReconnect,
+  ]);
   function enqueue(action: () => Promise<void>, quiet = false): Promise<void> {
     const token = session.current;
     if (!quiet) {
@@ -1079,62 +1165,170 @@ function Dashboard() {
       }
     }
   }
-  initialReadRef.current = async () => {
+  initialReadRef.current = () => {
     if (
       AppState.currentState === 'background' ||
-      AppState.currentState === 'inactive'
+      AppState.currentState === 'inactive' ||
+      !connectedRef.current
     )
-      return;
-    let transfer: number | null = null;
-    try {
-      if (!syncController.current) await restoreRef.current();
-      await historyRestore.current;
-      if (mounted.current) {
-        transfer = (await band.beginBackgroundTransfer?.()) ?? null;
-        await syncController.current?.sync();
-        const activeAccount = accountRef.current;
-        const deviceId = rememberedRef.current?.address;
-        if (
-          activeAccount?.token &&
-          deviceId &&
-          !blockedSyncAddressesRef.current.has(deviceId) &&
-          band.authenticateAndGetCapabilities &&
-          band.enableContinuousTracking &&
-          band.syncRawOriginData &&
-          band.syncRawSleepData
-        ) {
-          await runSequentialValdusSync(band as unknown as ValdusNativeBridge, {
-            deviceId,
-            deviceName: rememberedRef.current?.name,
-            upload: payload =>
-              syncRawBiometrics(
-                activeAccount.backendUrl,
-                activeAccount.token,
-                deviceId,
-                payload,
-              ),
-          }).catch(() => {});
-          refreshWellness().catch(() => {});
-        }
-      }
-    } catch (failure) {
-      if (mounted.current)
-        setSyncStatus({
-          phase: 'error',
-          message: failure instanceof Error ? failure.message : String(failure),
-        });
-    } finally {
-      if (
-        connectedRef.current &&
-        !latestWorkout.current &&
-        !measurementActive.current &&
-        !advancedActive.current
-      ) {
-        await band.stopSensors?.(false).catch(() => {});
-      }
-      if (transfer !== null)
-        await band.endBackgroundTransfer?.(transfer).catch(() => {});
+      return Promise.resolve();
+    if (
+      latestWorkout.current ||
+      measurementActive.current ||
+      advancedActive.current
+    ) {
+      setSyncStatus({
+        phase: 'idle',
+        message: latestWorkout.current
+          ? 'Workout recording. Live measurements continue; saved history syncs after the session.'
+          : 'Sync paused while a measurement is active.',
+      });
+      return Promise.resolve();
     }
+    const token = session.current;
+    const address = desiredAddress.current ?? rememberedRef.current?.address;
+    const existing = initialFlight.current;
+    if (existing?.token === token && existing.address === address)
+      return existing.promise;
+    const current = () =>
+      mounted.current &&
+      token === session.current &&
+      connectedRef.current &&
+      (!address || rememberedRef.current?.address === address);
+    const work = (async () => {
+      let transfer: number | null = null;
+      let withheldTimeRecords = 0;
+      try {
+        if (!syncController.current) await restoreRef.current();
+        await historyRestore.current;
+        if (current()) {
+          syncSegment.current = 'basic';
+          setSyncStatus({
+            phase: 'syncing',
+            progress: 0,
+            stage: 'Preparing',
+            message: 'Preparing band sync…',
+          });
+          basicSyncError.current = undefined;
+          basicSyncPaused.current = false;
+          band
+            .getBandStatus?.()
+            .then(status => {
+              if (current()) setReportedBandStatus(status);
+            })
+            .catch(() => {});
+          transfer = (await band.beginBackgroundTransfer?.()) ?? null;
+          if (!current()) return;
+          await band
+            .refreshBandStatus?.()
+            .then(status => {
+              if (current()) setReportedBandStatus(status);
+            })
+            .catch(() => {});
+          if (!current()) return;
+          const controller = syncController.current;
+          await controller?.sync();
+          if (!current()) return;
+          if (basicSyncPaused.current) return;
+          if (basicSyncError.current) throw new Error(basicSyncError.current);
+          const activeAccount = accountRef.current;
+          const deviceId = rememberedRef.current?.address;
+          if (
+            activeAccount?.token &&
+            deviceId &&
+            !blockedSyncAddressesRef.current.has(deviceId) &&
+            band.authenticateAndGetCapabilities &&
+            band.syncRawOriginData &&
+            band.syncRawSleepData
+          ) {
+            syncSegment.current = 'raw';
+            const rawTask = requestQueue.current.then(() =>
+              runSequentialValdusSync(band as unknown as ValdusNativeBridge, {
+                deviceId,
+                deviceName: rememberedRef.current?.name,
+                isCurrent: current,
+                yieldRequested: () => foregroundRequests.current > 0,
+                onProgress: (progress, stage) => {
+                  const next =
+                    progress < 10
+                      ? 10
+                      : progress < 45
+                      ? 45
+                      : progress < 70
+                      ? 70
+                      : progress < 90
+                      ? 90
+                      : 100;
+                  rawProgressWindow.current = {
+                    start: 55 + progress * 0.4,
+                    end: 55 + next * 0.4,
+                  };
+                  if (current())
+                    setSyncStatus({
+                      phase: 'syncing',
+                      progress: Math.round(55 + progress * 0.4),
+                      stage,
+                      message: stage,
+                    });
+                },
+                upload: payload =>
+                  syncRawBiometrics(
+                    activeAccount.backendUrl,
+                    activeAccount.token,
+                    deviceId,
+                    payload,
+                  ),
+              }),
+            );
+            requestQueue.current = rawTask.then(
+              () => {},
+              () => {},
+            );
+            const rawResult = await rawTask;
+            withheldTimeRecords = rawResult.withheldTimeRecords;
+            if (!current()) return;
+            syncSegment.current = 'scores';
+            setSyncStatus({
+              phase: 'syncing',
+              progress: 98,
+              stage: 'Updating scores',
+              message: 'Updating your scores…',
+            });
+            await refreshWellness();
+          }
+          if (current())
+            setSyncStatus({
+              phase: 'success',
+              progress: 100,
+              message: withheldTimeRecords
+                ? `Sync finished. ${withheldTimeRecords} recordings have an incorrect date or time and were not uploaded.`
+                : 'Your band is up to date.',
+            });
+        }
+      } catch (failure) {
+        if (current())
+          setSyncStatus({
+            phase:
+              failure instanceof Error &&
+              failure.message.startsWith('Sync paused')
+                ? 'idle'
+                : 'error',
+            message:
+              failure instanceof Error ? failure.message : String(failure),
+          });
+      } finally {
+        if (transfer !== null)
+          await band.endBackgroundTransfer?.(transfer).catch(() => {});
+      }
+    })();
+    const flight = { token, address, promise: work };
+    initialFlight.current = flight;
+    work
+      .finally(() => {
+        if (initialFlight.current === flight) initialFlight.current = undefined;
+      })
+      .catch(() => {});
+    return work;
   };
   restoreRef.current = async () => {
     const request = ++preferenceRequest.current;
@@ -1142,6 +1336,9 @@ function Dashboard() {
     if (!mounted.current || request !== preferenceRequest.current)
       return undefined;
     if (!saved) return undefined;
+    if (desiredAddress.current && desiredAddress.current !== saved.address)
+      return undefined;
+    desiredAddress.current = saved.address;
     rememberedRef.current = saved;
     setRemembered(saved);
     autoWanted.current = saved.autoReconnect;
@@ -1213,8 +1410,20 @@ function Dashboard() {
             setUpdated(new Date(cache.lastSuccessAt).toLocaleString());
         },
         status: status => {
-          if (mounted.current && syncAddress.current === saved.address)
-            setSyncStatus(status);
+          if (mounted.current && syncAddress.current === saved.address) {
+            if (status.phase === 'error')
+              basicSyncError.current = status.message;
+            if (status.phase === 'idle') basicSyncPaused.current = true;
+            setSyncStatus(
+              status.phase === 'syncing' || status.phase === 'success'
+                ? {
+                    ...status,
+                    phase: 'syncing',
+                    progress: Math.round((status.progress ?? 0) * 0.55),
+                  }
+                : status,
+            );
+          }
         },
       });
       syncController.current = controller;
@@ -1284,21 +1493,48 @@ function Dashboard() {
       setAccountOpen(true);
       return;
     }
-    // Native selection cancels an older reconnect attempt; do not make the user unpair it.
+    // Invalidate every old-band continuation before the native selection begins.
+    session.current++;
+    preferenceRequest.current++;
+    selectingBand.current = true;
+    desiredAddress.current = device.address;
+    connectedRef.current = false;
+    syncController.current?.cancel('Switching bands…');
+    syncController.current = undefined;
+    syncAddress.current = undefined;
+    initialFlight.current = undefined;
+    requestQueue.current = Promise.resolve();
+    foregroundRequests.current = 0;
+    setRefreshing(false);
+    pulling.current = false;
+    setReportedBandStatus(undefined);
+    setState('connecting');
     if (rememberedRef.current?.address !== device.address) {
       setGoals(undefined);
       setRemembered(undefined);
+      rememberedRef.current = undefined;
     }
     blockedSyncAddressesRef.current.delete(device.address);
     let succeeded = false;
-    await run(async () => {
-      await permissions();
-      await band.connect(device.address, useCustomPassword ? password : '0000');
-      connectedRef.current = true;
-      setState('connected');
-      await restoreRef.current();
-      succeeded = true;
-    });
+    try {
+      await run(async () => {
+        await permissions();
+        await band.connect(
+          device.address,
+          useCustomPassword ? password : '0000',
+        );
+        connectedRef.current = true;
+        setState('connected');
+        await restoreRef.current();
+        succeeded = true;
+      });
+    } finally {
+      selectingBand.current = false;
+      if (!succeeded) {
+        connectedRef.current = false;
+        setState('disconnected');
+      }
+    }
     if (succeeded) await initialReadRef.current();
   };
   const toggleHeart = () =>
@@ -1460,9 +1696,47 @@ function Dashboard() {
             )}
           </View>
         )}
-        {['Home', 'Health', 'Heart rate', 'Sleep', 'Activity'].includes(
-          page,
-        ) && (
+        {page === 'Home' && (
+          <BandStatusCard
+            colors={colors}
+            name={remembered ? bandLabel : 'Your band'}
+            connected={connected}
+            connection={labels[state] ?? state}
+            sync={syncStatus}
+            report={
+              reportedBandStatus?.address === remembered?.address
+                ? reportedBandStatus
+                : undefined
+            }
+            updated={updated}
+            measurement={
+              measuring
+                ? 'Measuring heart rate'
+                : advancedMeasurement || undefined
+            }
+            workout={
+              workoutSummary
+                ? `${workoutSummary.title} · ${
+                    workoutSummary.phase === 'paused' ? 'Paused' : 'Recording'
+                  }`
+                : undefined
+            }
+            action={
+              !connected && !account?.token
+                ? 'Sign in to connect'
+                : connected
+                ? 'Manage band'
+                : remembered
+                ? 'Manage saved band'
+                : 'Connect your band'
+            }
+            manage={() => {
+              if (!connected && !account?.token) setAccountOpen(true);
+              else setPage('Band');
+            }}
+          />
+        )}
+        {['Health', 'Heart rate', 'Sleep', 'Activity'].includes(page) && (
           <View testID="health-sync-status" accessibilityLiveRegion="polite">
             <Text style={s.caption}>{syncStatus.message}</Text>
             <Text style={s.caption}>
@@ -1673,43 +1947,6 @@ function Dashboard() {
                 />
               </View>
             )}
-            <View style={[s.card, cardBackground(colors)]}>
-              <Text style={s.label}>{'YOUR BAND'}</Text>
-              <Text style={s.cardTitle}>
-                {connected
-                  ? bandLabel
-                  : remembered
-                  ? bandLabel
-                  : 'Connect for your daily picture'}
-              </Text>
-              <Text style={s.subtitle}>
-                {connected
-                  ? 'Connected to your phone · Pull down to sync'
-                  : remembered
-                  ? 'Your settings are saved. Keep Bluetooth on and your band nearby to reconnect.'
-                  : 'Pair your band to bring your activity, pulse, and sleep together.'}
-              </Text>
-              <Button
-                label={
-                  !connected && !account?.token
-                    ? 'Sign in to connect'
-                    : connected
-                    ? 'Manage band'
-                    : remembered
-                    ? 'Manage saved band'
-                    : 'Connect your band'
-                }
-                onPress={() => {
-                  if (!connected && !account?.token) {
-                    setAccountOpen(true);
-                    return;
-                  }
-                  setPage('Band');
-                }}
-              />
-
-              {connected}
-            </View>
             {(connected || battery) && (
               <BandBatteryTile
                 battery={battery}
@@ -1814,6 +2051,17 @@ function Dashboard() {
         )}
         {page === 'Band' && (
           <>
+            <View style={s.card}>
+              <Text style={s.cardTitle}>Wear detection test</Text>
+              <Text style={s.subtitle}>
+                Check both bands for live removal and re-wear reports.
+              </Text>
+              <Button
+                label="Open wear detection test"
+                secondary
+                onPress={() => setWearTestOpen(true)}
+              />
+            </View>
             {connected && <BandConnection colors={colors} />}
             <View style={s.card}>
               <View style={s.row}>
@@ -1859,6 +2107,9 @@ function Dashboard() {
                     secondary
                     disabled={disconnecting}
                     onPress={async () => {
+                      session.current++;
+                      connectedRef.current = false;
+                      initialFlight.current = undefined;
                       autoWanted.current = false;
                       clearTimeout(retryTimer.current);
                       syncController.current?.cancel(
@@ -2368,6 +2619,12 @@ function Dashboard() {
           </Text>
         )}
       </ScrollView>
+      {wearTestOpen && (
+        <WearDetectionTest
+          colors={colors}
+          onClose={() => setWearTestOpen(false)}
+        />
+      )}
     </SafeAreaView>
   );
 }

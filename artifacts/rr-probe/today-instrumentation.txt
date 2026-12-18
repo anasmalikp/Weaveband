@@ -1,0 +1,2 @@
+INSTRUMENTATION_RESULT: rrReport={"error":"DISCONNECTED","message":"Connect your band first.","reportFile":"\/storage\/emulated\/0\/Android\/data\/com.weaveband\/files\/rr-history-day0-p1.json"}
+INSTRUMENTATION_CODE: 1

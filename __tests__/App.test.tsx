@@ -522,17 +522,21 @@ test('failed reconnect keeps saved settings and does not loop', async () => {
   expect(text()).toContain('Turn on Bluetooth, then try again.');
   expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
   await press('Open settings');
+  await press('User details');
   expect(text()).toContain('180 cm');
   expect(text()).toContain('75 kg');
 });
 test('syncs multiple sleep sessions and keeps them visible on disconnect', async () => {
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 10);
   NativeModules.Band.readSleep.mockResolvedValueOnce({
     days: 3,
     truncated: false,
     records: [
       {
         id: 'night',
-        date: '2026-11-12',
+        date: today,
         dayOffset: 0,
         start: '23:10',
         end: '06:40',
@@ -544,7 +548,7 @@ test('syncs multiple sleep sessions and keeps them visible on disconnect', async
       },
       {
         id: 'nap',
-        date: '2026-11-12',
+        date: today,
         dayOffset: 0,
         start: '14:00',
         end: '14:30',
@@ -838,6 +842,67 @@ test('saved scan nickname takes precedence over a generic advertised name', asyn
   ).toBeGreaterThan(0);
 });
 
+test('switching bands ignores old connection and activity events and refreshes only the selected band', async () => {
+  const previous = 'AA:BB:CC:DD:EE:FF';
+  const next = '11:22:33:44:55:66';
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: previous,
+    autoReconnect: true,
+    connected: true,
+    settings: {},
+  });
+  await emit({ type: 'state', state: 'connected', address: previous });
+  await press('Manage band');
+  await press('Disconnect');
+  await emit({ type: 'state', state: 'disconnected', address: previous });
+  await press('Search for a band');
+  await emit({
+    type: 'device',
+    address: next,
+    name: 'Evening band',
+    rssi: -40,
+  });
+  NativeModules.Band.connect.mockImplementationOnce(async () => {
+    DeviceEventEmitter.emit('BandEvent', {
+      type: 'state',
+      state: 'connected',
+      address: previous,
+    });
+    NativeModules.Band.getRememberedBand.mockResolvedValue({
+      address: next,
+      connected: true,
+      autoReconnect: true,
+      settings: { bandName: 'Evening band' },
+    });
+    DeviceEventEmitter.emit('BandEvent', {
+      type: 'state',
+      state: 'connected',
+      address: next,
+    });
+  });
+  await press('Connect to Evening band');
+  await press('Back');
+  await emit({ type: 'state', state: 'disconnected', address: previous });
+  await emit({
+    type: 'bandStatus',
+    connected: true,
+    address: previous,
+    activityLabel: 'Old band report',
+  });
+  expect(text()).toContain('Evening band');
+  expect(text()).toContain('Band connected');
+  expect(text()).not.toContain('Old band report');
+  NativeModules.Band.saveHealthCache.mockClear();
+  await pull();
+  expect(text()).toContain('Band connected');
+  expect(NativeModules.Band.saveHealthCache).toHaveBeenCalled();
+  expect(
+    NativeModules.Band.saveHealthCache.mock.calls.every(
+      (args: string[]) => args[0] === next,
+    ),
+  ).toBe(true);
+});
+
 test('scans, verifies a selected band, and reads battery before activity', async () => {
   await press('Connect your band');
   expect(screen.root.findAllByType(TextInput)).toHaveLength(0);
@@ -1078,44 +1143,16 @@ test('keeps an advanced measurement alive across navigation and updates home ins
   expect(text()).toContain('98 %');
 });
 
-test('Activity validation reads fresh endpoints through the shared queue and saves a diagnostic result', async () => {
+test('Activity does not expose the removed step-validation tools', async () => {
   NativeModules.Band.getStepValidationTests = jest.fn(async () => '[]');
   NativeModules.Band.saveStepValidationTests = jest.fn(async () => undefined);
   await emit({ type: 'state', state: 'connected' });
   await pull();
   await press('View activity details');
-  expect(text()).toContain('Step validation');
-  const commits = NativeModules.Band.saveHealthCache.mock.calls.length;
-  const at = Date.now();
-  NativeModules.Band.readActivity
-    .mockResolvedValueOnce({
-      steps: 1000,
-      recordedAt: at,
-      address: 'AA:BB:CC:DD:EE:FF',
-      distance: 1,
-      calories: 10,
-    })
-    .mockResolvedValueOnce({
-      steps: 1400,
-      recordedAt: at + 120000,
-      address: 'AA:BB:CC:DD:EE:FF',
-      distance: 1.2,
-      calories: 20,
-    });
-  await press('Start step test');
-  expect(text()).toContain('Starting raw total:');
-  await press('Finish and save test');
-  const [address, json] =
-    NativeModules.Band.saveStepValidationTests.mock.calls[0];
-  expect(address).toBe('AA:BB:CC:DD:EE:FF');
-  expect(JSON.parse(json)[0]).toMatchObject({
-    actual: 200,
-    scale: 0.85,
-    start: { steps: 1000 },
-    end: { steps: 1400 },
-  });
-  expect(NativeModules.Band.saveHealthCache.mock.calls.length).toBe(commits);
-  expect(text()).toContain('Test saved on this phone');
+  expect(text()).not.toContain('Step validation');
+  expect(text()).not.toContain('Start step test');
+  expect(NativeModules.Band.getStepValidationTests).not.toHaveBeenCalled();
+  expect(NativeModules.Band.saveStepValidationTests).not.toHaveBeenCalled();
 });
 
 test('requires sign in before scanning or connecting a band', async () => {
@@ -1129,4 +1166,19 @@ test('requires sign in before scanning or connecting a band', async () => {
   expect(text()).toContain('Sign in to Weave Band');
   expect(NativeModules.Band.scan).not.toHaveBeenCalled();
   expect(NativeModules.Band.connect).not.toHaveBeenCalled();
+});
+
+test('refresh during a workout keeps live recording active without launching history sync', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await pull();
+  await act(async () =>
+    screen.root
+      .findByType(require('../DeviceFeatures').default)
+      .props.onWorkoutChange({ title: 'Outdoor walk', phase: 'running' }),
+  );
+  NativeModules.Band.readActivity.mockClear();
+  await pull();
+  expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
+  expect(text()).toContain('Workout recording. Live measurements continue');
+  expect(text()).not.toContain('Band unavailable.');
 });

@@ -85,6 +85,9 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.pulseband"
+    if (project.hasProperty('rrHistoryTest')) {
+        testBuildType "release"
+    }
     // Keep a universal APK for sharing, plus smaller APKs for each phone ABI.
     splits {
         abi {
@@ -100,6 +103,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode project.ext.pulseVersionCode
         versionName project.ext.pulseVersionName
+        testInstrumentationRunner "com.pulseband.RrHistoryInstrumentation"
     }
     signingConfigs {
         if (releaseStore) {

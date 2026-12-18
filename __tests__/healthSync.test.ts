@@ -270,6 +270,32 @@ test('disconnect during disk restore cannot erase the previously persisted histo
   expect(h.durable().datasets.daily).toEqual([row]);
 });
 
+test('SDK progress is monotonic within an owned stage and ignored after cancellation', async () => {
+  const h = setup();
+  const entered = deferred<void>();
+  const release = deferred<(typeof row)[]>();
+  h.band.deviceCommand.mockImplementationOnce(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  const sync = h.sync.sync();
+  await entered.promise;
+  h.sync.reportProgress(60);
+  const first = h.status.mock.calls.at(-1)![0];
+  expect(first.stage).toBe('daily');
+  expect(first.progress).toBeGreaterThan(50);
+  expect(first.progress).toBeLessThan(75);
+  h.sync.reportProgress(10);
+  expect(h.status.mock.calls.at(-1)![0].progress).toBe(first.progress);
+  h.disconnect();
+  const count = h.status.mock.calls.length;
+  h.sync.reportProgress(100);
+  expect(h.status.mock.calls).toHaveLength(count);
+  release.resolve([row]);
+  await sync;
+  expect(h.status.mock.calls.at(-1)![0].phase).toBe('error');
+});
+
 test('disconnect after a disk commit retains that batch for the next flight', async () => {
   const h = setup();
   const commit = deferred<void>();

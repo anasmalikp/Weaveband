@@ -1,0 +1,6 @@
+INSTRUMENTATION_STATUS: stage=opening_app
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_STATUS: stage=waiting_for_saved_band_connection
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: rrReport={"unit":"unverified-sdk-unit","requestedDay":"TODAY","position":1,"complete":false,"deviceNumber":1216,"firmware":"00.16.02","elapsedMs":20001,"reportFile":"\/storage\/emulated\/0\/Android\/data\/com.weaveband\/files\/rr-history-day0-p1.json"}
+INSTRUMENTATION_CODE: -1
