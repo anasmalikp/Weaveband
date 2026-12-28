@@ -1158,6 +1158,8 @@ final class BandFeatures {
     require(support.isSupportSportModel());
     List<WritableMap> result = new ArrayList<>();
     Map<String, WritableMap> gpsHeaders = new LinkedHashMap<>();
+    Map<String, WritableMap> workoutHeaders = new LinkedHashMap<>();
+    WorkoutHeartHistory hearts = new WorkoutHeartHistory();
     WorkoutRouteData routes = new WorkoutRouteData();
     sdk.readSportModelOrigin(
         r::write,
@@ -1168,6 +1170,28 @@ final class BandFeatures {
                     () -> {
                       if (name.equals("onReadOriginComplete")) {
                         if (workoutGps == null && !result.isEmpty()) workoutGps = false;
+                        for (Map.Entry<String, WritableMap> entry : workoutHeaders.entrySet()) {
+                          String key = entry.getKey();
+                          WritableMap header = entry.getValue();
+                          WritableArray readings = Arguments.createArray();
+                          WritableArray minutes = Arguments.createArray();
+                          for (Map.Entry<Integer, Integer> heart : hearts.points(key).entrySet()) {
+                            readings.pushInt(heart.getValue());
+                            WritableMap point = Arguments.createMap();
+                            point.putInt("minute", heart.getKey());
+                            point.putInt("bpm", heart.getValue());
+                            minutes.pushMap(point);
+                          }
+                          if (readings.size() > 0) {
+                            header.putArray("heartRateSamples", readings);
+                            header.putArray("heartRatePoints", minutes);
+                            if (!validWorkoutHeart(header, "avgHeartRate") && !validWorkoutHeart(header, "averRate")) {
+                              header.putInt("avgHeartRate", hearts.average(key));
+                              header.putString("heartRateSummarySource", "recorded_minutes");
+                            }
+                            if (!validWorkoutHeart(header, "maxHeartRate")) header.putInt("maxHeartRate", hearts.maximum(key));
+                          }
+                        }
                         for (Map.Entry<String, WritableMap> header : gpsHeaders.entrySet()) {
                           WritableArray points = Arguments.createArray();
                           for (WorkoutRouteData.Point point : routes.points(header.getKey())) {
@@ -1188,6 +1212,7 @@ final class BandFeatures {
                         for (Object value : (List<?>) args[0]) {
                           if (!(value instanceof SportModelOriginItemData)) continue;
                           SportModelOriginItemData item = (SportModelOriginItemData) value;
+                          hearts.add(workoutKey(item.getDate(), item.getStartTime(), item.getCrc()), item.getMinute(), item.getRate());
                           routes.add(workoutKey(item.getDate(), item.getStartTime(), item.getCrc()), item.getMinute(), item.isHasGpsInfo(),
                               item.getLatArray(), item.getLngArray(), item.getSignalArray(), item.getSportStateArray());
                         }
@@ -1218,11 +1243,21 @@ final class BandFeatures {
                           sportId = head.getSportType();
                         }
                         stampWorkoutTime(record, headDate, headStart);
+                        int crc = name.equals("onGPSWatchSportModeHeadChange")
+                            ? ((SportModelGPSWatchOriginHeadData) args[0]).getCrc()
+                            : ((SportModelOriginHeadData) args[0]).getCrc();
+                        String headerKey = workoutKey(headDate, headStart, crc);
+                        if (headerKey != null) workoutHeaders.put(headerKey, record);
                         ESportType sportType = ESportType.getSportType(sportId);
                         if (sportType != null) record.putString("sportKey", sportType.name());
                         result.add(record);
                       }
                     })));
+  }
+
+  private static boolean validWorkoutHeart(ReadableMap record, String key) {
+    return record.hasKey(key) && record.getType(key) == ReadableType.Number
+        && record.getDouble(key) >= 25 && record.getDouble(key) <= 240;
   }
 
   private static void stampWorkoutTime(WritableMap record, String date, TimeData start) {
@@ -1347,6 +1382,8 @@ final class BandFeatures {
                             return;
                           }
                           WritableMap m = snapshot(data);
+                          if ("START".equals(control)) android.util.Log.i("PulseBand", "Workout start acknowledged: requested="
+                              + type.name() + " reportedMode=" + data.getSportModeType());
                           m.putString("control", control);
                           m.putString("sportType", type.name());
                           if ("START".equals(control) || "RESUME".equals(control)) {

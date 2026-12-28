@@ -68,12 +68,18 @@ final class BandConnectionManager {
   private String workoutLastRunState = "IDLE";
   private int workoutPollTick;
   private int workoutSessionId, workoutCounterRequest;
+  private int workoutTelemetryRequest;
+  private boolean legacyWorkoutSession;
+  private WorkoutTelemetryPolicy.ReadProbe workoutReadProbe = new WorkoutTelemetryPolicy.ReadProbe();
   private long workoutMetricAt, workoutMovementAt, workoutHeartAt, workoutEmittedAt;
   private int workoutHeartAttempts;
   private long workoutHeartStartedAt;
+  private long workoutManualHeartAt;
   private int workoutHeartTicket;
   private WorkoutTelemetryPolicy.Counter dailyWorkoutSteps = new WorkoutTelemetryPolicy.Counter();
   private WorkoutTelemetryPolicy.Counter directWorkoutSteps = new WorkoutTelemetryPolicy.Counter();
+  private WorkoutTelemetryPolicy.AmountCounter counterWorkoutEnergy = new WorkoutTelemetryPolicy.AmountCounter();
+  private WorkoutTelemetryPolicy.AmountCounter reportedWorkoutEnergy = new WorkoutTelemetryPolicy.AmountCounter();
   private long directWorkoutMetricAt;
   private boolean workoutEnergyFromDaily;
   private boolean workoutCountersAreSessionTotals;
@@ -395,6 +401,14 @@ final class BandConnectionManager {
     String state = data.hasKey("runState") ? data.getString("runState") : "";
     String legacy = data.hasKey("oprateStauts") ? data.getString("oprateStauts") : "";
     String device = data.hasKey("deviceStauts") ? data.getString("deviceStauts") : "";
+    // The newer measurement read can report NOT_STARTED while the legacy
+    // workout engine is recording. Its control state must not end that session.
+    if (workoutStartedAtMs > 0 && (workoutActive || userStartedWorkout) && legacyWorkoutSession && confirmedControl == null && data.hasKey("runState")) {
+      consumeWorkoutHeart(data, "legacy telemetry report");
+      return;
+    }
+    if (workoutStartedAtMs > 0 && ("FINISHED".equals(state) || "NOT_STARTED".equals(state)))
+      consumeWorkoutHeart(data, "final telemetry report");
     if ("RUNNING".equals(state) || "RESUMING".equals(state) || "OPEN_SUCCESS".equals(legacy) || "DEVICE_HAD_START_BEFORE".equals(device)) {
       reportedBandActivity = "Band reports a workout in progress";
       reportedBandActivityAt = System.currentTimeMillis();
@@ -450,6 +464,15 @@ final class BandConnectionManager {
     if (confirmedControl == null && userStartedWorkout) {
       lastSportPacketMs = SystemClock.elapsedRealtime();
       emitLiveWorkoutUpdate(data);
+    }
+    if (wasActive && !workoutActive) {
+      handler.removeCallbacks(workoutTelemetryPoll);
+      workoutLastRunState = "FINISHED";
+      if (workoutHeartActive) {
+        workoutHeartActive = false;
+        workoutHeartTicket++;
+        stopHeartInternal(null, true);
+      }
     }
     if (!workoutActive || !wasActive || "START".equals(confirmedControl)) {
       preferences.saveBackgroundWorkout(workoutActive ? workoutSport : null);
@@ -665,7 +688,10 @@ final class BandConnectionManager {
       if (readNum(sportData, "distance") >= 0) workoutLatestDistM = readNum(sportData, "distance");
       if (readNum(sportData, "stepCount") >= 0) workoutLatestSteps = Math.max(workoutLatestSteps,
           (int) directWorkoutSteps.update((long) readNum(sportData, "stepCount")));
-      if (readNum(sportData, "calories") >= 0) { workoutLatestKcal = readNum(sportData, "calories") / 1000; workoutEnergyFromDaily = false; }
+      if (readNum(sportData, "calories") >= 0) {
+        workoutLatestKcal = Math.max(workoutLatestKcal, reportedWorkoutEnergy.update(readNum(sportData, "calories") / 1000));
+        workoutEnergyFromDaily = false;
+      }
       if (readNum(sportData, "stepCount") >= 0) workoutMovementAt = workoutMetricAt;
       if (readNum(sportData, "heartRate") >= 25 && readNum(sportData, "heartRate") <= 240) workoutHeartAt = workoutMetricAt;
     }
@@ -693,17 +719,14 @@ final class BandConnectionManager {
     if (dur >= 0) out.putDouble("durationSeconds", dur);
 
     double steps = workoutLatestSteps;
-    boolean footSport = "OUTDOOR_WALK".equals(workoutSport) || "OUTDOOR_RUNNING".equals(workoutSport)
-        || "INDOOR_RUNNING".equals(workoutSport) || "HIKE".equals(workoutSport);
+    boolean footSport = WorkoutTelemetryPolicy.isFootSport(workoutSport);
     if (steps >= 0 && (sportData != null || footSport)) out.putInt("steps", (int) Math.round(steps));
 
     double dist = readNum(sportData, "distance");
     if (dist < 0 && workoutLatestDistM >= 0) dist = workoutLatestDistM;
     if (dist >= 0 && (sportData != null || footSport || workoutCountersAreSessionTotals)) out.putDouble("distanceMeters", dist);
 
-    double cal = readNum(sportData, "calories");
-    double kcal = cal > 0 ? cal / 1000.0 : readNum(sportData, "kcals");
-    if (kcal < 0 && workoutLatestKcal >= 0) kcal = workoutLatestKcal;
+    double kcal = workoutLatestKcal;
     if (kcal >= 0) out.putDouble("calories", kcal);
     out.putString("energySource", workoutEnergyFromDaily ? "daily_counter_change" : "workout");
 
@@ -723,8 +746,78 @@ final class BandConnectionManager {
     emitRawEvent("VeepooLiveWorkoutUpdate", out);
   }
 
+  private void consumeWorkoutHeart(ReadableMap data, String source) {
+    if (!workoutActive && !userStartedWorkout) return;
+    double bpm = readNum(data, "heartRate");
+    if (bpm < 25 || bpm > 240) return;
+    WritableMap reading = Arguments.createMap();
+    reading.putDouble("heartRate", bpm);
+    android.util.Log.i("PulseBand", "Workout telemetry heart accepted: source=" + source);
+    emitLiveWorkoutUpdate(reading);
+  }
+
+  /** Measurement support is independent of which start/stop protocol the band uses. */
+  private void readWorkoutTelemetry() {
+    if (!begin(silentPromise(), true, 4000)) return;
+    final int token = generation, sessionId = workoutSessionId, request = operation;
+    handler.removeCallbacks(timeout);
+    timeout = () -> {
+      if (token == generation && sessionId == workoutSessionId && request == operation && pending != null) {
+        workoutReadProbe.miss();
+        android.util.Log.i("PulseBand", "Workout telemetry read: no reply; bounded probe");
+        finish(null);
+      }
+    };
+    handler.postDelayed(timeout, 4000);
+    try {
+      sdk.readSportControlInfo(code -> handler.post(() -> {
+        if (token == generation && sessionId == workoutSessionId && request == operation
+            && pending != null && code != Code.REQUEST_SUCCESS) {
+          workoutReadProbe.miss();
+          finish(null);
+        }
+      }), com.veepoo.protocol.model.enums.ESportType.valueOf(workoutSport), new ISportControlOptListener() {
+        @Override public void onSportControlOptFail() {
+          handler.post(() -> {
+            if (token == generation && sessionId == workoutSessionId && request == operation && pending != null) {
+              workoutReadProbe.miss();
+              finish(null);
+            }
+          });
+        }
+        @Override public void onSportControlOptSuccess() { /* ACK is not a sensor reading. */ }
+        @Override public void onSportControlDataChange(SportControlDataInfo data) {
+          handler.post(() -> {
+            if (token != generation || sessionId != workoutSessionId || workoutStartedAtMs == 0 || (!workoutActive && !userStartedWorkout)
+                || request < workoutTelemetryRequest || data == null) return;
+            workoutTelemetryRequest = request;
+            workoutReadProbe.reply();
+            boolean valid = data.getHeartRate() >= 25 && data.getHeartRate() <= 240;
+            android.util.Log.i("PulseBand", "Workout telemetry reply: heart=" + (valid ? "valid" : "unavailable")
+                + " control=" + (legacyWorkoutSession ? "legacy" : "modern"));
+            WritableMap reading = BandFeatures.snapshot(data);
+            if (legacyWorkoutSession) consumeWorkoutHeart(reading, "measurement read");
+            else {
+              reading.putString("runState", workoutLastRunState);
+              emitLiveWorkoutUpdate(reading);
+            }
+            if (request == operation && pending != null) finish(null);
+          });
+        }
+      });
+    } catch (Exception | LinkageError unavailable) {
+      if (token == generation && sessionId == workoutSessionId && request == operation && pending != null) {
+        workoutReadProbe.miss();
+        finish(null);
+      }
+    }
+  }
+
   private void startWorkoutSessionTelemetry(String control) {
     if ("START".equals(control)) {
+      legacyWorkoutSession = !features.supportsSportStatus();
+      workoutReadProbe = new WorkoutTelemetryPolicy.ReadProbe();
+      workoutTelemetryRequest = 0;
       workoutStartedAtMs = SystemClock.elapsedRealtime();
       workoutPausedAtMs = 0;
       workoutPausedTotalMs = 0;
@@ -736,10 +829,13 @@ final class BandConnectionManager {
       workoutBaselineDistKm = -1;
       workoutLatestDistM = -1;
       workoutBaselineKcal = -1;
-      workoutLatestKcal = -1;
+      workoutLatestKcal = 0;
+      counterWorkoutEnergy = new WorkoutTelemetryPolicy.AmountCounter();
+      reportedWorkoutEnergy = new WorkoutTelemetryPolicy.AmountCounter();
       workoutMetricAt = workoutMovementAt = workoutHeartAt = workoutEmittedAt = 0;
       workoutHeartAttempts = 0;
       workoutHeartStartedAt = 0;
+      workoutManualHeartAt = 0;
       workoutHeartTicket++;
       directWorkoutMetricAt = 0;
       workoutEnergyFromDaily = false;
@@ -789,6 +885,7 @@ final class BandConnectionManager {
 
   private void startWorkoutHeart() {
     if (!foreground || !ready || !initialized || !userStartedWorkout || !workoutActive || "PAUSED".equals(workoutLastRunState) || workoutHeartActive || measuring || pending != null
+        || !workoutReadProbe.manualFallback()
         || !WorkoutTelemetryPolicy.mayStartHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt, workoutHeartAttempts)) return;
     if (!begin(silentPromise(), true, 4000)) return;
     final int request = operation;
@@ -799,6 +896,7 @@ final class BandConnectionManager {
     handler.postDelayed(timeout, 4000);
     workoutHeartAttempts++;
     workoutHeartStartedAt = System.currentTimeMillis();
+    workoutManualHeartAt = 0;
     final int heartTicket = ++workoutHeartTicket;
     workoutHeartActive = true;
     final int token = generation;
@@ -808,6 +906,7 @@ final class BandConnectionManager {
               handler.post(
                   () -> {
                     if (token != generation || heartTicket != workoutHeartTicket || !workoutHeartActive) return;
+                    android.util.Log.i("PulseBand", "Workout manual heart write: code=" + code);
                     if (code != Code.REQUEST_SUCCESS) {
                       workoutHeartActive = false;
                       android.util.Log.w("PulseBand", "Workout startDetectHeart write code=" + code);
@@ -819,10 +918,13 @@ final class BandConnectionManager {
                   () -> {
                     if (token != generation || heartTicket != workoutHeartTicket || !userStartedWorkout || !workoutHeartActive || data == null) return;
                     int bpm = data.getData();
+                    android.util.Log.i("PulseBand", "Workout manual heart callback: status=" + data.getHeartStatus()
+                        + " valid=" + WorkoutTelemetryPolicy.validHeart(bpm, String.valueOf(data.getHeartStatus())));
                     if (WorkoutTelemetryPolicy.validHeart(bpm, String.valueOf(data.getHeartStatus()))) {
                       if (workoutHeartAt == 0) android.util.Log.i("PulseBand", "Workout heart sample received: live sensor");
                       workoutLatestHr = bpm;
                       workoutMetricAt = workoutHeartAt = System.currentTimeMillis();
+                      workoutManualHeartAt = workoutHeartAt;
                       emitLiveWorkoutUpdate(null);
                     }
                   }));
@@ -856,25 +958,22 @@ final class BandConnectionManager {
     final int sessionId = workoutSessionId;
     workoutPollTick++;
     if (pending == null && !measuring && workoutHeartActive
-        && WorkoutTelemetryPolicy.staleHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt)) {
+        && WorkoutTelemetryPolicy.staleHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutManualHeartAt)) {
       // An ACK is not a measurement. Stop our stalled sensor before any bounded retry.
       stopStalledWorkoutHeart();
       handler.postDelayed(workoutTelemetryPoll, 5000);
       return;
     }
-    if (workoutPollTick > 1 && pending == null && !measuring && !workoutHeartActive
+    if (workoutPollTick > 1 && pending == null && !measuring && !workoutHeartActive && workoutReadProbe.manualFallback()
         && WorkoutTelemetryPolicy.mayStartHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt, workoutHeartAttempts)) {
       startWorkoutHeart();
       handler.postDelayed(workoutTelemetryPoll, 5000);
       return;
     }
     if (pending == null && !measuring && !stopping) {
-      if (features.supportsSportStatus() && workoutSport != null && workoutPollTick % 2 == 0
+      if (workoutReadProbe.canRead() && workoutSport != null && workoutPollTick % 2 == 0
           && SystemClock.elapsedRealtime() - lastSportPacketMs >= 7000) {
-        WritableMap options = Arguments.createMap();
-        options.putString("sport", workoutSport);
-        options.putString("control", "READ");
-        deviceCommand("workout", options, silentPromise());
+        readWorkoutTelemetry();
         handler.postDelayed(workoutTelemetryPoll, 5000);
         return;
       }
@@ -904,7 +1003,7 @@ final class BandConnectionManager {
                         workoutCountersAreSessionTotals = sessionTotals;
                         workoutLatestSteps = Math.max(workoutLatestSteps, (int) dailyWorkoutSteps.update(data.getStep()));
                         workoutLatestDistM = Math.max(0.0, (data.getDis() - (sessionTotals ? 0 : workoutBaselineDistKm)) * 1000.0);
-                        workoutLatestKcal = Math.max(0.0, data.getKcal() - (sessionTotals ? 0 : workoutBaselineKcal));
+                        workoutLatestKcal = Math.max(workoutLatestKcal, counterWorkoutEnergy.update(data.getKcal()));
                         workoutEnergyFromDaily = !sessionTotals;
                         workoutMetricAt = workoutMovementAt = System.currentTimeMillis();
                       }
@@ -1736,6 +1835,20 @@ final class BandConnectionManager {
     next.run.run();
   }
 
+  public void getWorkoutFavourites(String scope, Promise promise) {
+    healthStorage.execute(() -> {
+      try { promise.resolve(preferences.workoutFavourites(scope)); }
+      catch (Exception error) { promise.reject("FAVOURITES", "Workout favourites could not be loaded."); }
+    });
+  }
+
+  public void saveWorkoutFavourites(String scope, ReadableArray items, Promise promise) {
+    healthStorage.execute(() -> {
+      try { preferences.saveWorkoutFavourites(scope, items); promise.resolve(null); }
+      catch (Exception error) { promise.reject("FAVOURITES", "Workout favourites could not be saved."); }
+    });
+  }
+
   public void getFeatures(Promise promise) {
     handler.post(
         () -> {
@@ -1890,6 +2003,8 @@ final class BandConnectionManager {
 
     void reject(String message) {
       if (!current()) return;
+      if (action.equals("workout") && options != null && options.hasKey("control")
+          && "START".equals(options.getString("control")) && !workoutActive) userStartedWorkout = false;
       if (features.isMeasuring()) {
         features.stop(
             code ->

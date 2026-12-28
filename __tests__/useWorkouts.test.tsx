@@ -7,6 +7,7 @@ import {
 } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import { useWorkouts, type WorkoutController } from '../useWorkouts';
+import { workoutMetrics } from '../workouts';
 const api = {
   addListener: jest.fn(),
   removeListeners: jest.fn(),
@@ -270,6 +271,60 @@ function HarnessWithCloud({
   return null;
 }
 
+test('a matched saved band workout retains backend heart summaries when its header is empty', async () => {
+  NativeModules.Band = api;
+  const start = '2026-12-28T07:00:00.000Z';
+  api.deviceCommand.mockReset().mockResolvedValue([
+    {
+      recordedAtUtc: start,
+      sportType: 'FITNESS',
+      avgHeartRate: 0,
+      averRate: 0,
+    },
+  ]);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    text: async () =>
+      JSON.stringify({
+        workouts: [
+          {
+            startTime: start,
+            sportType: 'FITNESS',
+            source: 'manual',
+            confirmed: true,
+            avgHeartRateBpm: 128,
+            maxHeartRateBpm: 145,
+          },
+        ],
+      }),
+  }) as unknown as typeof fetch;
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(
+        <HarnessWithCloud
+          bandKey="heart-merge"
+          cloud={{
+            backendUrl: 'https://example.test',
+            token: 'test',
+            bandAddress: 'AA:BB:CC:DD:EE:01',
+          }}
+        />,
+      );
+    });
+    await act(async () => controller.syncHistory());
+    expect(controller.history).toHaveLength(1);
+    expect(
+      workoutMetrics(controller.history![0], false).find(m => m.key === 'heart')
+        ?.value,
+    ).toBe('128');
+  } finally {
+    if (screen) await act(async () => screen.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('useWorkouts subscribes to VeepooLiveWorkoutUpdate and phone GPS before START and saves route on STOP', async () => {
   const startWatch = jest.fn(async () => {});
   const stopWatch = jest.fn(async () => {});
@@ -392,6 +447,53 @@ test('START stays running even if legacy SportModelStateData includes DEVICE_FRE
   expect(controller!.session?.phase).toBe('running');
   expect(controller!.active).toBe(true);
   await act(async () => screen.unmount());
+});
+
+test('each native workout starts energy at zero and raw totals cannot restore the previous session', async () => {
+  NativeModules.Band = { ...api, nativeWorkoutTelemetry: true };
+  api.deviceCommand.mockReset().mockImplementation(async (_, options) => ({
+    control: options.control,
+    calories: 88500,
+  }));
+  let screen!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      screen = Renderer.create(<Harness bandKey="energy-restart" />);
+    });
+    await act(async () => controller.choose('FITNESS'));
+    await act(async () => controller.control('START'));
+    expect(controller.session?.data.calories).toBe(0);
+    await act(async () =>
+      DeviceEventEmitter.emit('VeepooLiveWorkoutUpdate', {
+        sportType: 'FITNESS',
+        runState: 'RUNNING',
+        durationSeconds: 30,
+        calories: 3.5,
+        heartRateBpm: 120,
+        measuredAt: Date.now(),
+        clockOnly: false,
+      }),
+    );
+    await act(async () => controller.control('STOP'));
+    expect(controller.session?.data.calories).toBe(3500);
+    expect(controller.session?.data.avgHeartRateBpm).toBe(120);
+    await act(async () => controller.control('START'));
+    expect(controller.session?.data.calories).toBe(0);
+    expect(controller.session?.heartTotals?.count).toBe(0);
+    await act(async () =>
+      DeviceEventEmitter.emit('VeepooLiveWorkoutUpdate', {
+        sportType: 'FITNESS',
+        runState: 'RUNNING',
+        durationSeconds: 10,
+        calories: 1.2,
+        measuredAt: Date.now(),
+        clockOnly: false,
+      }),
+    );
+    expect(controller.session?.data.calories).toBe(1200);
+  } finally {
+    if (screen) await act(async () => screen.unmount());
+  }
 });
 
 test('native live sampling prevents a second JS polling loop while push measurements still update', async () => {

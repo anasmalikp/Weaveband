@@ -28,6 +28,38 @@ final class BandPreferences {
     return preferences.getString("address", null);
   }
 
+  WritableArray workoutFavourites(String scope) throws Exception {
+    WritableArray result = Arguments.createArray();
+    String stored = preferences.getString("workout_favourites_" + scope, null);
+    if (stored == null) return result;
+    JSONArray items = decrypt(stored).optJSONArray("items");
+    if (items != null) for (int i = 0; i < Math.min(items.length(), 188); i++) {
+      String key = items.optString(i);
+      try {
+        if (com.veepoo.protocol.model.enums.ESportType.valueOf(key) != com.veepoo.protocol.model.enums.ESportType.NONE)
+          result.pushString(key);
+      } catch (IllegalArgumentException ignored) { }
+    }
+    return result;
+  }
+
+  void saveWorkoutFavourites(String scope, ReadableArray items) throws Exception {
+    if (scope == null || scope.length() > 300 || items == null || items.size() > 188)
+      throw new IllegalArgumentException("Invalid workout favourites");
+    JSONArray result = new JSONArray();
+    java.util.HashSet<String> seen = new java.util.HashSet<>();
+    for (int i = 0; i < items.size(); i++) {
+      if (items.getType(i) != ReadableType.String) continue;
+      String key = items.getString(i);
+      try {
+        if (com.veepoo.protocol.model.enums.ESportType.valueOf(key) != com.veepoo.protocol.model.enums.ESportType.NONE && seen.add(key))
+          result.put(key);
+      } catch (IllegalArgumentException ignored) { }
+    }
+    if (!preferences.edit().putString("workout_favourites_" + scope,
+        encrypt(new JSONObject().put("items", result))).commit()) throw new Exception("Favourites could not be saved");
+  }
+
   boolean autoReconnect() {
     return preferences.getBoolean("autoReconnect", true);
   }

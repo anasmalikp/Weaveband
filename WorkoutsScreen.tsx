@@ -3,8 +3,10 @@ import {
   AppState,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import type { Palette } from './theme';
@@ -13,7 +15,7 @@ import WorkoutRoute from './WorkoutRoute';
 import WorkoutActivityPanel from './WorkoutActivityPanel';
 import { cardBackground, tilePalette } from './UiGraphics';
 import {
-  activities,
+  filterActivities,
   activityFor,
   numberField,
   recordedSeconds,
@@ -22,7 +24,9 @@ import {
   workoutMetrics,
   workoutTitle,
   type SportKey,
+  type Activity,
 } from './workouts';
+import { workoutCategories } from './workoutCatalog';
 import type { WorkoutController } from './useWorkouts';
 export default function WorkoutsScreen({
   controller: c,
@@ -41,6 +45,66 @@ export default function WorkoutsScreen({
     AppState.currentState !== 'background',
   );
   const [finish, setFinish] = useState(false);
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('All');
+  const [visibleCount, setVisibleCount] = useState(24);
+  const matches = useMemo(
+    () =>
+      filterActivities(c.availableActivities, query, category, c.favourites),
+    [c.availableActivities, query, category, c.favourites],
+  );
+  useEffect(() => setVisibleCount(24), [query, category]);
+  const favourites = c.availableActivities.filter(activity =>
+    c.favourites.includes(activity.key),
+  );
+  const showPinned =
+    category === 'All' && !query.trim() && favourites.length > 0;
+  const browseMatches = showPinned
+    ? matches.filter(activity => !c.favourites.includes(activity.key))
+    : matches;
+  const renderChoice = (activity: Activity) => (
+    <View key={activity.key} style={s.activityCard}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${activity.title.toLowerCase()}`}
+        onPress={() => c.choose(activity.key)}
+        style={s.choiceContent}
+      >
+        <Text style={s.smallTitle} numberOfLines={2}>
+          {activity.title}
+        </Text>
+        <Text style={s.caption}>{activity.category}</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${
+          c.favourites.includes(activity.key) ? 'Remove' : 'Add'
+        } ${activity.title.toLowerCase()} ${
+          c.favourites.includes(activity.key) ? 'from' : 'to'
+        } favourites`}
+        accessibilityState={{
+          selected: c.favourites.includes(activity.key),
+          disabled: !c.favouritesReady,
+        }}
+        disabled={!c.favouritesReady}
+        onPress={() => c.toggleFavourite(activity.key)}
+        style={s.starButton}
+      >
+        <Text
+          style={[
+            s.star,
+            {
+              color: c.favourites.includes(activity.key)
+                ? colors.accent
+                : colors.caption,
+            },
+          ]}
+        >
+          {c.favourites.includes(activity.key) ? '★' : '☆'}
+        </Text>
+      </Pressable>
+    </View>
+  );
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState('');
   useEffect(() => {
@@ -50,10 +114,10 @@ export default function WorkoutsScreen({
     return () => l.remove();
   }, []);
   useEffect(() => {
-    if (!c.active || !foreground) return;
+    if (!c.active || !foreground || c.selected !== c.session?.sport) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [c.active, foreground]);
+  }, [c.active, foreground, c.selected, c.session?.sport]);
   useEffect(() => setFinish(false), [connected]);
   const locked = disabled || !!c.working;
   const button = (
@@ -359,29 +423,106 @@ export default function WorkoutsScreen({
             )}
           </View>
         )}
-        <View style={s.grid}>
-          {activities.map(activity => {
-            return (
-              <Pressable
-                key={activity.key}
-                accessibilityRole="button"
-                accessibilityLabel={`Open ${activity.title.toLowerCase()}`}
-                onPress={() => c.choose(activity.key)}
-                style={s.activityCard}
-              >
-                <Text style={s.smallTitle} numberOfLines={2}>
-                  {activity.title}
-                </Text>
-                <Text style={s.caption} numberOfLines={2}>
-                  {activity.subtitle}
-                </Text>
-                <Text style={s.caption}>
-                  {activity.outdoor ? 'Outdoor' : 'Indoor'}
-                </Text>
-              </Pressable>
-            );
-          })}
+        <View style={s.searchRow}>
+          <TextInput
+            accessibilityLabel="Search workouts"
+            placeholder="Search workouts"
+            placeholderTextColor={colors.caption}
+            value={query}
+            onChangeText={setQuery}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            style={s.searchInput}
+          />
+          {!!query && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear workout search"
+              onPress={() => setQuery('')}
+              style={s.clearSearch}
+            >
+              <Text style={s.link}>Clear</Text>
+            </Pressable>
+          )}
         </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={s.categoryRow}
+          keyboardShouldPersistTaps="handled"
+        >
+          {[
+            'All',
+            'Favourites',
+            ...workoutCategories.filter(name =>
+              c.availableActivities.some(
+                activity => activity.category === name,
+              ),
+            ),
+          ].map(name => (
+            <Pressable
+              key={name}
+              accessibilityRole="button"
+              accessibilityLabel={`Filter workouts: ${name}`}
+              accessibilityState={{ selected: category === name }}
+              onPress={() => setCategory(name)}
+              style={[s.categoryChip, category === name && s.categorySelected]}
+            >
+              <Text style={[s.caption, category === name && s.categoryText]}>
+                {name}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+        {!!c.favouritesError && (
+          <Text accessibilityRole="alert" style={s.errorText}>
+            {c.favouritesError}
+          </Text>
+        )}
+        {showPinned && (
+          <View style={s.favouriteSection}>
+            <Text style={s.smallTitle}>Favourites</Text>
+            <View style={s.grid}>
+              {favourites.slice(0, 6).map(renderChoice)}
+            </View>
+            {favourites.length > 6 && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setCategory('Favourites')}
+              >
+                <Text style={s.link}>View all favourites</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+        <Text accessibilityLiveRegion="polite" style={s.caption}>
+          {matches.length} {matches.length === 1 ? 'workout' : 'workouts'}
+        </Text>
+        <View style={s.grid}>
+          {browseMatches.slice(0, visibleCount).map(renderChoice)}
+        </View>
+        {matches.length === 0 && (
+          <View style={s.emptyPicker}>
+            <Text style={s.smallTitle}>
+              {category === 'Favourites'
+                ? 'No favourites yet'
+                : 'No workouts found'}
+            </Text>
+            <Text style={s.body}>
+              {category === 'Favourites'
+                ? 'Tap a star beside a workout to keep it here.'
+                : 'Try another name or category.'}
+            </Text>
+          </View>
+        )}
+        {browseMatches.length > visibleCount &&
+          button(
+            'Show more workouts',
+            () => setVisibleCount(value => value + 24),
+            true,
+            true,
+          )}
         {!connected && (
           <Text style={s.body}>
             Connect your band to start or sync a workout.
@@ -550,13 +691,60 @@ const styles = (c: Palette) =>
       flexWrap: 'wrap',
       gap: 12,
     },
+    searchRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: c.border,
+      backgroundColor: c.surface,
+      borderRadius: 16,
+    },
+    searchInput: {
+      flex: 1,
+      minWidth: 0,
+      color: c.text,
+      fontSize: 16,
+      padding: 16,
+    },
+    clearSearch: { padding: 12, minHeight: 44, justifyContent: 'center' },
+    link: { color: c.accent, fontSize: 13, fontWeight: '600' },
+    categoryRow: { gap: 8, paddingVertical: 2 },
+    categoryChip: {
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 22,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      minHeight: 44,
+      justifyContent: 'center',
+    },
+    categorySelected: { backgroundColor: c.secondary, borderColor: c.accent },
+    categoryText: { color: c.accent, fontWeight: '600' },
+    favouriteSection: { gap: 12 },
+    emptyPicker: { gap: 8, paddingVertical: 20 },
+    choiceContent: {
+      flex: 1,
+      minWidth: 0,
+      gap: 8,
+      justifyContent: 'center',
+      paddingVertical: 8,
+    },
+    starButton: {
+      minWidth: 44,
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    star: { fontSize: 24 },
     activityCard: {
       flexBasis: '45%',
       flexGrow: 1,
       minWidth: 140,
-      minHeight: 116,
-      padding: 18,
-      gap: 8,
+      minHeight: 96,
+      padding: 12,
+      gap: 4,
+      flexDirection: 'row',
+      alignItems: 'center',
       borderRadius: 18,
       borderWidth: 1,
       borderColor: c.border,

@@ -34,10 +34,11 @@ import {
   type AutomaticHeartState,
 } from './heartHistory';
 import {
-  activities,
+  availableActivities,
   workoutActivityCounts,
   type WorkoutSummary,
 } from './workouts';
+import { workoutCategories } from './workoutCatalog';
 import type { SavedDeviceSettings } from './savedSettings';
 import type { SyncedBandSummary, UserProfile } from './cloudSync';
 import WheelPicker from './WheelPicker';
@@ -1790,9 +1791,11 @@ export default function DeviceFeatures({
               <Text style={s.muted}>Workout modes in this app</Text>
               <Text style={s.value}>{workoutActivityCounts(caps).app}</Text>
             </View>
-            <Text style={s.caption}>
-              {activities.map(activity => activity.title).join(' · ')}
-            </Text>
+            <Text style={s.caption}>{workoutCategories.join(' · ')}</Text>
+            <View style={s.row}>
+              <Text style={s.muted}>Shown for this band</Text>
+              <Text style={s.value}>{availableActivities(caps).length}</Text>
+            </View>
             <View style={s.row}>
               <Text style={s.muted}>Total modes on your band</Text>
               <Text style={s.value}>

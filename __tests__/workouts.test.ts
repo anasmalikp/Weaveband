@@ -11,12 +11,82 @@ import {
   workoutActivityCounts,
   canStartSport,
   sportKey,
+  activities,
+  availableActivities,
+  filterActivities,
 } from '../workouts';
 
 test('saved gym and fitness labels use the fitness presentation', () => {
   for (const sportType of ['Fitness', 'FITNESS', 'Gym', 'gym workout']) {
     expect(sportKey({ sportType })).toBe('FITNESS');
   }
+});
+
+test('Stop zeros preserve the last pulse and the average covers the entire workout', () => {
+  let session = applyWorkoutReport(
+    undefined,
+    { control: 'START' },
+    'FITNESS',
+    1000,
+    'START',
+  )!;
+  for (let i = 1; i <= 120; i++) {
+    session = applyLiveWorkoutUpdate(
+      session,
+      {
+        runState: 'RUNNING',
+        heartRateBpm: i <= 60 ? 100 : 160,
+        heartMeasuredAt: 1000 + i * 1000,
+        measuredAt: 1000 + i * 1000,
+        durationSeconds: i,
+        clockOnly: false,
+      },
+      'FITNESS',
+      1000 + i * 1000,
+    )!;
+  }
+  expect(session.samples).toHaveLength(90);
+  const done = applyWorkoutReport(
+    session,
+    {
+      runState: 'NOT_STARTED',
+      heartRate: 0,
+      sportDuration: 121,
+    },
+    'FITNESS',
+    122000,
+    'STOP',
+  )!;
+  expect(done.phase).toBe('finished');
+  expect(done.data.heartRate).toBe(160);
+  expect(done.heartTotals?.count).toBe(120);
+  expect(done.data.avgHeartRateBpm).toBe(130);
+  expect(done.data.maxHeartRateBpm).toBe(160);
+  expect(
+    workoutMetrics(done.data, true).find(m => m.key === 'heart'),
+  ).toMatchObject({
+    label: 'Average heart rate',
+    value: '130',
+  });
+});
+
+test('saved heart summaries skip zero headers and use available recorded readings', () => {
+  expect(
+    workoutMetrics({ avgHeartRate: 0, averRate: 120 }, false).find(
+      m => m.key === 'heart',
+    )?.value,
+  ).toBe('120');
+  expect(
+    workoutMetrics(
+      { avgHeartRate: 0, averRate: 0, avgHeartRateBpm: 135 },
+      false,
+    ).find(m => m.key === 'heart')?.value,
+  ).toBe('135');
+  expect(
+    workoutMetrics({ heartRateSamples: [100, 140, 0, 255] }, false).find(
+      m => m.key === 'heart',
+    )?.value,
+  ).toBe('120');
 });
 
 test('GPS support uses band workout evidence, never AGPS alone or an empty history', () => {
@@ -313,9 +383,12 @@ test('cadence uses actual counter intervals and rejects resets or long gaps', ()
 });
 
 test('app modes are counted separately from an unknown or invalid band total', () => {
-  expect(workoutActivityCounts({})).toEqual({ app: 7, band: undefined });
+  expect(workoutActivityCounts({})).toEqual({
+    app: activities.length,
+    band: undefined,
+  });
   expect(workoutActivityCounts({ bandSportModeCount: 20 })).toEqual({
-    app: 7,
+    app: activities.length,
     band: 20,
   });
   expect(
@@ -328,4 +401,52 @@ test('legacy generic workout support cannot silently start a different selected 
   expect(canStartSport(caps, 'YOGA')).toBe(false);
   expect(canStartSport(caps, 'FITNESS')).toBe(true);
   expect(canStartSport({ ...caps, workoutControl: true }, 'YOGA')).toBe(true);
+});
+
+test('catalogue keeps protocol keys and IDs unique and gates modes by band capability', () => {
+  expect(activities).toHaveLength(173);
+  expect(new Set(activities.map(a => a.id)).size).toBe(173);
+  expect(new Set(activities.map(a => a.key)).size).toBe(173);
+  expect(activities.find(a => a.key === 'StrengthTraining')?.id).toBe(84);
+  expect(activities.find(a => a.key === 'Pilates')?.id).toBe(89);
+  expect(
+    availableActivities({
+      legacyWorkoutControl: true,
+      multipleSportModes: false,
+    }).map(a => a.key),
+  ).toEqual(['FITNESS']);
+  const list = availableActivities({
+    legacyWorkoutControl: true,
+    multipleSportModes: true,
+  });
+  expect(list).toHaveLength(161);
+  expect(list.some(a => a.water)).toBe(false);
+  expect(canStartSport({ workoutControl: true }, 'SWIM')).toBe(false);
+  expect(
+    canStartSport({ workoutControl: true, waterWorkouts: true }, 'SWIM'),
+  ).toBe(true);
+});
+
+test('search combines category, query terms and favourites without changing the catalogue', () => {
+  const list = availableActivities({ workoutControl: true });
+  expect(
+    filterActivities(list, ' WEIGHT ', 'Strength', []).some(
+      a => a.key === 'WEIGHTLIFTING',
+    ),
+  ).toBe(true);
+  expect(
+    filterActivities(list, 'gym', 'Strength', []).some(
+      a => a.key === 'FITNESS',
+    ),
+  ).toBe(true);
+  expect(filterActivities(list, 'pilates', 'All', []).map(a => a.key)).toEqual([
+    'Pilates',
+  ]);
+  expect(
+    filterActivities(list, '', 'Favourites', ['Pilates', 'WEIGHTLIFTING'])
+      .map(a => a.key)
+      .sort(),
+  ).toEqual(['Pilates', 'WEIGHTLIFTING'].sort());
+  expect(filterActivities(list, 'pilates', 'Combat', [])).toHaveLength(0);
+  expect(list).toHaveLength(161);
 });

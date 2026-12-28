@@ -45,7 +45,15 @@ test('cycling shows ride speed and distance without walking steps or cadence', a
 });
 
 test('yoga and fitness present practice and strength metrics without travel metrics', async () => {
-  for (const sport of ['YOGA', 'FITNESS'] as const) {
+  for (const sport of [
+    'YOGA',
+    'FITNESS',
+    'WEIGHTLIFTING',
+    'Pilates',
+    'ROWING_MACHINE',
+    'BASKETBALL',
+    'BADMINTON',
+  ] as const) {
     const view = await render(sport);
     expect(view.text).toContain('Heart rate');
     expect(view.text).toContain('Duration');
@@ -97,5 +105,45 @@ test('a running clock without sensor measurements is labelled as waiting', async
   expect(text).toContain('Waiting for band readings');
   expect(text).not.toContain('Receiving band measurements');
   expect(text).toContain('00:01:00');
+  await act(async () => screen.unmount());
+});
+
+test('completed fitness displays the recorded average even when Stop contains zero pulse', async () => {
+  const first = applyWorkoutReport(
+    undefined,
+    { control: 'START', sportDuration: 1, heartRate: 100 },
+    'FITNESS',
+    1000,
+    'START',
+  )!;
+  const second = applyWorkoutReport(
+    first,
+    { sportDuration: 2, heartRate: 140 },
+    'FITNESS',
+    2000,
+  )!;
+  const done = applyWorkoutReport(
+    second,
+    { heartRate: 0, sportDuration: 3 },
+    'FITNESS',
+    3000,
+    'STOP',
+  )!;
+  let screen!: Renderer.ReactTestRenderer;
+  await act(async () => {
+    screen = Renderer.create(
+      <WorkoutActivityPanel
+        sport="FITNESS"
+        session={done}
+        now={60000}
+        colors={lightColors}
+      />,
+    );
+  });
+  const text = JSON.stringify(screen.toJSON());
+  expect(text).toContain('Average heart rate');
+  expect(text).toContain('120');
+  expect(text).not.toContain('Last heart rate');
+  expect(text).not.toContain('Waiting for heart rate');
   await act(async () => screen.unmount());
 });

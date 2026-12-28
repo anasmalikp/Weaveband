@@ -27,6 +27,8 @@ import {
   workoutPhase,
   workoutGpsSupport,
   canStartSport,
+  activities,
+  availableActivities,
   hasWorkoutTelemetry,
   type SportKey,
   type WorkoutSession,
@@ -113,6 +115,16 @@ function mergeWorkoutHistories(
             ...item,
             source: matched.source,
             confirmed: matched.confirmed,
+            ...(typeof matched.avgHeartRateBpm === 'number'
+              ? { avgHeartRateBpm: matched.avgHeartRateBpm }
+              : {}),
+            ...(typeof matched.maxHeartRateBpm === 'number'
+              ? { maxHeartRateBpm: matched.maxHeartRateBpm }
+              : {}),
+            ...(!Array.isArray(item.heartRateSamples) &&
+            Array.isArray(matched.heartRateSamples)
+              ? { heartRateSamples: matched.heartRateSamples }
+              : {}),
             ...(typeof matched.strainScore === 'number'
               ? { strainScore: matched.strainScore }
               : {}),
@@ -161,11 +173,70 @@ export function useWorkouts({
   const [selected, setSelected] = useState<SportKey>();
   const [record, setRecord] = useState<DeviceRecord>();
   const [session, setSession] = useState<WorkoutSession>();
+  const [favourites, setFavourites] = useState<SportKey[]>([]);
+  const [favouritesReady, setFavouritesReady] = useState(
+    !api.getWorkoutFavourites,
+  );
+  const [favouritesError, setFavouritesError] = useState('');
+  const favouriteScope = useRef(0);
+  const favouriteValues = useRef<SportKey[]>([]);
+  const favouriteWrites = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => {
+    const generation = ++favouriteScope.current;
+    const scope = bandKey ?? 'guest';
+    favouriteValues.current = [];
+    setFavourites([]);
+    setFavouritesError('');
+    setFavouritesReady(!api.getWorkoutFavourites);
+    if (!api.getWorkoutFavourites) return;
+    api
+      .getWorkoutFavourites(scope)
+      .then(values => {
+        if (generation !== favouriteScope.current) return;
+        const restored = [...new Set(values)].filter((key): key is SportKey =>
+          activities.some(activity => activity.key === key),
+        );
+        favouriteValues.current = restored;
+        setFavourites(restored);
+      })
+      .catch(() => {
+        if (generation === favouriteScope.current)
+          setFavouritesError('Favourites could not be loaded.');
+      })
+      .finally(() => {
+        if (generation === favouriteScope.current) setFavouritesReady(true);
+      });
+    return () => {
+      favouriteScope.current = generation + 1;
+    };
+  }, [api, bandKey]);
+  const toggleFavourite = (key: SportKey) => {
+    if (!favouritesReady) return;
+    const next = favouriteValues.current.includes(key)
+      ? favouriteValues.current.filter(item => item !== key)
+      : [...favouriteValues.current, key];
+    favouriteValues.current = next;
+    setFavourites(next);
+    setFavouritesError('');
+    if (!api.saveWorkoutFavourites) return;
+    const generation = favouriteScope.current,
+      scope = bandKey ?? 'guest';
+    favouriteWrites.current = favouriteWrites.current
+      .catch(() => {})
+      .then(() => api.saveWorkoutFavourites!(scope, next))
+      .catch(() => {
+        if (generation === favouriteScope.current)
+          setFavouritesError(
+            'Favourites could not be saved. Tap the star again to retry.',
+          );
+      });
+  };
   const [bandHistory, setBandHistory] = useState<DeviceRecord[]>();
   const [backendHistory, setBackendHistory] = useState<BackendWorkout[]>();
   const [working, setWorking] = useState('');
   const [error, setError] = useState('');
   const [historyError, setHistoryError] = useState('');
+  const workoutChoices = useMemo(() => availableActivities(caps), [caps]);
   const cloudRef = useRef(cloud);
   cloudRef.current = cloud;
   const epoch = useRef(0);
@@ -209,6 +280,12 @@ export function useWorkouts({
       return {
         ...value,
         ...(sport ? { sportType: sport, sportKey: sport } : {}),
+        calories:
+          action === 'START'
+            ? 0
+            : typeof current.current?.data.calories === 'number'
+            ? current.current.data.calories
+            : 0,
         stepCount:
           action === 'START'
             ? 0
@@ -481,14 +558,13 @@ export function useWorkouts({
               ...(typeof next.data.stepCount === 'number'
                 ? { steps: next.data.stepCount }
                 : {}),
-              ...(next.samples.length
+              ...(next.heartTotals?.count
                 ? {
                     heartRateSamples: next.samples.map(s => s.bpm),
                     avgHeartRateBpm: Math.round(
-                      next.samples.reduce((sum, s) => sum + s.bpm, 0) /
-                        next.samples.length,
+                      next.heartTotals.sum / next.heartTotals.count,
                     ),
-                    maxHeartRateBpm: Math.max(...next.samples.map(s => s.bpm)),
+                    maxHeartRateBpm: next.heartTotals.max,
                   }
                 : {}),
               ...(next.route && next.route.length
@@ -632,6 +708,11 @@ export function useWorkouts({
   ]);
   return {
     selected,
+    availableActivities: workoutChoices,
+    favourites,
+    favouritesReady,
+    favouritesError,
+    toggleFavourite,
     canStartSport: (key: SportKey) => connected && canStartSport(caps, key),
     record,
     session,

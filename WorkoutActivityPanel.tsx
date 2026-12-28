@@ -7,6 +7,7 @@ import {
   recordedSeconds,
   workoutClock,
   workoutMetrics,
+  activityFor,
   type SportKey,
   type WorkoutSession,
 } from './workouts';
@@ -30,6 +31,7 @@ export default function WorkoutActivityPanel({
   const live = !record;
   const data = record ?? session?.data ?? {};
   const metrics = workoutMetrics(data, live);
+  const profile = activityFor(sport).profile;
   const metric = (key: string) => metrics.find(item => item.key === key)!;
   const duration = workoutClock(
     record
@@ -41,6 +43,7 @@ export default function WorkoutActivityPanel({
   const fresh = !!session?.telemetryAt && now - session.telemetryAt <= 15000;
   const heartStale =
     live &&
+    session?.phase !== 'finished' &&
     typeof data.heartMeasuredAt === 'number' &&
     data.heartMeasuredAt > 0 &&
     now - data.heartMeasuredAt > 15000;
@@ -51,27 +54,27 @@ export default function WorkoutActivityPanel({
       ? 'Paused'
       : !session
       ? 'Ready to start'
-      : sport === 'FITNESS' && metric('heart').value === '—'
+      : profile === 'heart' && metric('heart').value === '—'
       ? 'Waiting for heart rate'
-      : sport === 'FITNESS' && heartStale
+      : profile === 'heart' && heartStale
       ? 'Waiting for a fresh heart rate'
       : fresh
       ? 'Receiving band measurements'
       : 'Waiting for band readings';
   const primary =
-    sport === 'FITNESS'
+    profile === 'heart'
       ? 'heart'
-      : sport === 'YOGA'
+      : profile === 'mind'
       ? 'duration'
-      : sport === 'OUTDOOR_RIDING'
+      : profile === 'cycle'
       ? 'speed'
       : 'distance';
   const secondary =
-    sport === 'FITNESS'
+    profile === 'heart'
       ? ['duration', 'energy']
-      : sport === 'YOGA'
+      : profile === 'mind'
       ? ['heart', 'energy']
-      : sport === 'OUTDOOR_RIDING'
+      : profile === 'cycle'
       ? ['duration', 'distance', 'heart', 'energy']
       : ['duration', 'speed', 'heart', 'energy', 'steps'];
   const reading = (key: string, hero = false) => {

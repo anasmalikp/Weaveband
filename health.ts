@@ -1,6 +1,8 @@
 export type DeviceRecord = Record<string, unknown>;
 export type Capabilities = Record<string, boolean | number | string | null>;
 export interface DeviceAPI {
+  getWorkoutFavourites?(scope: string): Promise<string[]>;
+  saveWorkoutFavourites?(scope: string, favourites: string[]): Promise<void>;
   nativeWorkoutTelemetry?: boolean;
   requestHomeWidget?(): Promise<boolean>;
   getFeatures(): Promise<Capabilities>;

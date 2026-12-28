@@ -31,6 +31,8 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   @ReactMethod public void addListener(String name) {}
   @ReactMethod public void removeListeners(double count) {}
   @ReactMethod public void getBandStatus(Promise promise) { manager.getBandStatus(promise); }
+  @ReactMethod public void getWorkoutFavourites(String scope, Promise promise) { manager.getWorkoutFavourites(scope, promise); }
+  @ReactMethod public void saveWorkoutFavourites(String scope, ReadableArray items, Promise promise) { manager.saveWorkoutFavourites(scope, items, promise); }
   @ReactMethod public void refreshBandStatus(Promise promise) { manager.refreshBandStatus(promise); }
   @ReactMethod public void getWellnessScores(String owner, String device, Promise promise) { manager.getWellnessScores(owner, device, promise); }
   @ReactMethod public void saveWellnessScores(String owner, String device, String json, Promise promise) { manager.saveWellnessScores(owner, device, json, promise); }

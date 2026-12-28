@@ -1,3 +1,4 @@
+import { workoutCatalog, type SportKey } from './workoutCatalog';
 import type { Capabilities, DeviceRecord } from './health';
 
 export type RoutePoint = {
@@ -53,80 +54,82 @@ export function workoutGpsSupport(
   return undefined;
 }
 
-export const activities = [
-  {
-    key: 'OUTDOOR_WALK',
-    id: 2,
-    title: 'Outdoor walk',
-    subtitle: 'Find your everyday rhythm.',
-    kind: 'walk',
-    focus: ['distance', 'speed', 'heart', 'energy'],
-    hint: 'Wear the band snugly. Choose a comfortable route and build your rhythm.',
-    outdoor: true,
-  },
-  {
-    key: 'OUTDOOR_RUNNING',
-    id: 1,
-    title: 'Outdoor run',
-    subtitle: 'Make every kilometer count.',
-    kind: 'run',
-    focus: ['distance', 'speed', 'heart', 'energy'],
-    hint: 'Start at an easy pace. GPS status appears when your band reports it.',
-    outdoor: true,
-  },
-  {
-    key: 'INDOOR_RUNNING',
-    id: 3,
-    title: 'Indoor run',
-    subtitle: 'Your pace. Your space.',
-    kind: 'run',
-    focus: ['speed', 'distance', 'heart', 'energy'],
-    hint: 'Give yourself room to move. Indoor distance is estimated by the band.',
-    outdoor: false,
-  },
-  {
-    key: 'OUTDOOR_RIDING',
-    id: 7,
-    title: 'Cycling',
-    subtitle: 'Get into your flow.',
-    kind: 'cycle',
-    focus: ['speed', 'distance', 'heart', 'energy'],
-    hint: 'Set up your session before riding. Keep your attention on the road.',
-    outdoor: true,
-  },
-  {
-    key: 'HIKE',
-    id: 5,
-    title: 'Hiking',
-    subtitle: 'Take the scenic route.',
-    kind: 'hike',
-    focus: ['distance', 'speed', 'heart', 'energy'],
-    hint: 'Check your route before setting out. Your band supplies the activity measurements.',
-    outdoor: true,
-  },
-  {
-    key: 'YOGA',
-    id: 16,
-    title: 'Yoga',
-    subtitle: 'Slow down. Find balance.',
-    kind: 'yoga',
-    focus: ['heart', 'energy'],
-    hint: 'Find a comfortable space. Let the timer track your practice while you focus on movement.',
-    outdoor: false,
-  },
-  {
-    key: 'FITNESS',
-    id: 24,
-    title: 'Fitness',
-    subtitle: 'Show up for yourself.',
-    kind: 'fitness',
-    focus: ['energy', 'heart'],
-    hint: 'Use this mode for general training. Reps and sets are not estimated by the app.',
-    outdoor: false,
-  },
-] as const;
-export type SportKey = (typeof activities)[number]['key'];
+export type { SportKey } from './workoutCatalog';
+export const activities = workoutCatalog.map(entry => ({
+  ...entry,
+  subtitle: entry.category + ' workout',
+  kind: (entry.profile === 'foot'
+    ? entry.key.includes('WALK')
+      ? 'walk'
+      : 'run'
+    : entry.profile === 'cycle'
+    ? 'cycle'
+    : entry.profile === 'mind'
+    ? 'yoga'
+    : 'fitness') as 'walk' | 'run' | 'cycle' | 'yoga' | 'fitness',
+  focus:
+    entry.profile === 'foot' || entry.profile === 'cycle'
+      ? ['distance', 'speed', 'heart', 'energy']
+      : ['heart', 'energy'],
+  hint: 'Wear your band snugly. Start when you are ready.',
+}));
 export type Activity = (typeof activities)[number];
+export function availableActivities(caps: Capabilities): Activity[] {
+  const canChoose =
+    caps.workoutControl === true ||
+    (caps.legacyWorkoutControl === true && caps.multipleSportModes !== false);
+  const common: SportKey[] = [
+    'FITNESS',
+    'OUTDOOR_WALK',
+    'OUTDOOR_RUNNING',
+    'OUTDOOR_RIDING',
+    'INDOOR_RUNNING',
+    'YOGA',
+    'HIKE',
+  ];
+  return activities
+    .filter(
+      activity =>
+        (!activity.water || caps.waterWorkouts === true) &&
+        (canChoose || activity.key === 'FITNESS'),
+    )
+    .sort((a, b) => {
+      const first = common.indexOf(a.key),
+        second = common.indexOf(b.key);
+      return (
+        (first < 0 ? 99 : first) - (second < 0 ? 99 : second) ||
+        a.title.localeCompare(b.title)
+      );
+    });
+}
+export function filterActivities(
+  list: readonly Activity[],
+  query: string,
+  category: string,
+  favourites: readonly SportKey[],
+): Activity[] {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return list.filter(
+    activity =>
+      (category === 'All' ||
+        (category === 'Favourites'
+          ? favourites.includes(activity.key)
+          : activity.category === category)) &&
+      terms.every(term =>
+        (
+          activity.title +
+          ' ' +
+          activity.category +
+          ' ' +
+          activity.key.replace(/_/g, ' ') +
+          (activity.category === 'Strength' ? ' gym weights lifting' : '') +
+          (activity.profile === 'cycle' ? ' bike cycling' : '')
+        )
+          .toLowerCase()
+          .includes(term),
+      ),
+  );
+}
 export type WorkoutPhase = 'running' | 'paused' | 'finished' | 'idle';
 export type WorkoutSession = {
   sport: SportKey;
@@ -137,6 +140,7 @@ export type WorkoutSession = {
   movementSamples?: Array<{ at: number; steps: number }>;
   seconds: number;
   samples: Array<{ seconds: number; bpm: number }>;
+  heartTotals?: { sum: number; count: number; max: number };
   route?: RoutePoint[];
   gpsDistanceMeters?: number;
   gpsSpeedKmh?: number;
@@ -496,14 +500,16 @@ export function applyWorkoutReport(
 ): WorkoutSession | undefined {
   const sport = sportKey(record) ?? fallback;
   const phase =
-    workoutPhase(record) ??
-    (confirmedControl === 'START' || confirmedControl === 'RESUME'
-      ? 'running'
-      : confirmedControl === 'PAUSE'
-      ? 'paused'
-      : confirmedControl === 'STOP'
+    confirmedControl === 'STOP'
       ? 'finished'
-      : previous?.phase);
+      : workoutPhase(record) ??
+        (confirmedControl === 'START' || confirmedControl === 'RESUME'
+          ? 'running'
+          : confirmedControl === 'PAUSE'
+          ? 'paused'
+          : confirmedControl === 'STOP'
+          ? 'finished'
+          : previous?.phase);
   if (!phase) return previous;
   // An acknowledgment cannot resurrect a session ended by a newer device report.
   const reset =
@@ -512,11 +518,33 @@ export function applyWorkoutReport(
     sport !== previous?.sport ||
     (confirmedControl === 'START' && previous?.phase !== 'running');
   const data = reset ? { ...record } : { ...previous?.data, ...record };
+  const incomingHeart = numberField(record, 'heartRate');
+  if (
+    incomingHeart !== undefined &&
+    (incomingHeart < 25 || incomingHeart > 240)
+  ) {
+    delete data.heartRate;
+    if (!reset && previous?.data.heartRate !== undefined) {
+      data.heartRate = previous.data.heartRate;
+      data.heartMeasuredAt = previous.data.heartMeasuredAt;
+    }
+  }
   const seconds =
     numberField(record, 'sportDuration', 'sportTime') ??
     (reset || !previous ? 0 : elapsedSeconds(previous, now));
   const bpm = numberField(record, 'heartRate');
   const samples = reset ? [] : [...(previous?.samples ?? [])];
+  const heartTotals = reset
+    ? { sum: 0, count: 0, max: 0 }
+    : {
+        ...(previous?.heartTotals ?? {
+          sum: samples.reduce((sum, sample) => sum + sample.bpm, 0),
+          count: samples.length,
+          max: samples.length
+            ? Math.max(...samples.map(sample => sample.bpm))
+            : 0,
+        }),
+      };
   if (
     record.clockOnly !== true &&
     record.heartSampleIsNew !== false &&
@@ -524,8 +552,20 @@ export function applyWorkoutReport(
     bpm >= 25 &&
     bpm <= 240 &&
     samples.at(-1)?.seconds !== seconds
-  )
+  ) {
     samples.push({ seconds, bpm });
+    heartTotals.sum += bpm;
+    heartTotals.count++;
+    heartTotals.max = Math.max(heartTotals.max, bpm);
+  }
+  if (phase === 'finished') {
+    data.workoutFinished = true;
+    if (heartTotals.count) {
+      data.avgHeartRateBpm = Math.round(heartTotals.sum / heartTotals.count);
+      data.maxHeartRateBpm = heartTotals.max;
+      data.heartRateSampleCount = heartTotals.count;
+    }
+  }
   const movementSamples = reset ? [] : [...(previous?.movementSamples ?? [])];
   const steps = numberField(record, 'stepCount');
   if (
@@ -554,6 +594,7 @@ export function applyWorkoutReport(
       ? undefined
       : previous?.telemetryAt,
     samples: samples.slice(-90),
+    heartTotals,
     movementSamples: movementSamples.slice(-12),
     ...(reset
       ? {}
@@ -592,6 +633,7 @@ export function workoutActivityCounts(caps: Capabilities) {
 }
 
 export function canStartSport(caps: Capabilities, key: SportKey) {
+  if (activityFor(key).water && caps.waterWorkouts !== true) return false;
   if (caps.workoutControl === true) return true;
   return (
     caps.legacyWorkoutControl === true &&
@@ -631,12 +673,28 @@ export function workoutMetrics(
       : calories === undefined
       ? numberField(record, 'kcals')
       : calories / 1000;
-  const average = numberField(record, 'avgHeartRate');
-  const heart = live
-    ? numberField(record, 'heartRate')
-    : average && average <= 254
-    ? average
-    : numberField(record, 'averRate', 'avgHeartRateBpm');
+  const validAverage = ['avgHeartRate', 'averRate', 'avgHeartRateBpm']
+    .map(key => numberField(record, key))
+    .find(value => value !== undefined && value >= 25 && value <= 240);
+  const storedSamples = Array.isArray(record.heartRateSamples)
+    ? record.heartRateSamples.filter(
+        (value): value is number =>
+          typeof value === 'number' &&
+          Number.isFinite(value) &&
+          value >= 25 &&
+          value <= 240,
+      )
+    : [];
+  const average =
+    validAverage ??
+    (storedSamples.length
+      ? Math.round(
+          storedSamples.reduce((sum, bpm) => sum + bpm, 0) /
+            storedSamples.length,
+        )
+      : undefined);
+  const showAverage = !live || record.workoutFinished === true;
+  const heart = !showAverage ? numberField(record, 'heartRate') : average;
   const directSpeed = live ? numberField(record, 'speed') : undefined;
   const paceParts =
     !live && typeof record.peisuFormat === 'string'
@@ -685,7 +743,7 @@ export function workoutMetrics(
     },
     {
       key: 'heart',
-      label: live ? 'Heart rate' : 'Average heart rate',
+      label: showAverage ? 'Average heart rate' : 'Heart rate',
       value:
         heart && heart >= 25 && heart <= 240 ? String(Math.round(heart)) : '—',
       unit: 'bpm',
