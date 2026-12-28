@@ -67,6 +67,7 @@ final class BandConnectionManager {
   private long workoutStartedAtMs, workoutPausedAtMs, workoutPausedTotalMs, lastSportPacketMs;
   private String workoutLastRunState = "IDLE";
   private int workoutPollTick;
+  private int workoutSessionId, workoutCounterRequest;
   private long workoutMetricAt, workoutMovementAt, workoutHeartAt, workoutEmittedAt;
   private int workoutHeartAttempts;
   private long workoutHeartStartedAt;
@@ -792,7 +793,9 @@ final class BandConnectionManager {
     if (!begin(silentPromise(), true, 4000)) return;
     final int request = operation;
     handler.removeCallbacks(timeout);
-    timeout = () -> { workoutHeartActive = false; if (request == operation && pending != null) finish(null); };
+    // A missing write ACK must not discard later measurement callbacks. The
+    // sample watchdog below owns sensor cleanup and the bounded retry budget.
+    timeout = () -> { if (request == operation && pending != null) finish(null); };
     handler.postDelayed(timeout, 4000);
     workoutHeartAttempts++;
     workoutHeartStartedAt = System.currentTimeMillis();
@@ -850,6 +853,7 @@ final class BandConnectionManager {
       return;
     }
     final int token = generation;
+    final int sessionId = workoutSessionId;
     workoutPollTick++;
     if (pending == null && !measuring && workoutHeartActive
         && WorkoutTelemetryPolicy.staleHeart(System.currentTimeMillis(), workoutHeartStartedAt, workoutHeartAt)) {
@@ -887,7 +891,9 @@ final class BandConnectionManager {
               public void onSportDataChange(SportData data) {
                 handler.post(
                     () -> {
-                      if (token != generation || request != operation || pending == null || !userStartedWorkout || data == null) return;
+                      if (token != generation || sessionId != workoutSessionId || !userStartedWorkout || !workoutActive || data == null
+                          || request < workoutCounterRequest) return;
+                      workoutCounterRequest = request;
                       if (workoutBaselineSteps < 0) {
                         workoutBaselineSteps = data.getStep();
                         workoutBaselineDistKm = data.getDis();
@@ -903,7 +909,7 @@ final class BandConnectionManager {
                         workoutMetricAt = workoutMovementAt = System.currentTimeMillis();
                       }
                       emitLiveWorkoutUpdate(null);
-                      finish(null);
+                      if (request == operation && pending != null) finish(null);
                       if (!workoutHeartActive)
                         handler.postDelayed(BandConnectionManager.this::startWorkoutHeart, 300);
                     });
@@ -1789,6 +1795,7 @@ final class BandConnectionManager {
           android.util.Log.i("PulseBand", "Command: " + action);
           if (action.equals("workout") && options != null && options.hasKey("control")) {
             String ctrl = options.getString("control");
+            if ("START".equals(ctrl)) workoutSessionId++;
             if ("START".equals(ctrl) || "RESUME".equals(ctrl) || "PAUSE".equals(ctrl)) {
               userStartedWorkout = true;
             } else if ("STOP".equals(ctrl)) {
@@ -1806,6 +1813,7 @@ final class BandConnectionManager {
 
   final class FeatureRequest {
     final int token, request;
+    final int workoutSession = workoutSessionId;
 
     final String action;
     final ReadableMap options;
@@ -1819,6 +1827,24 @@ final class BandConnectionManager {
 
     boolean current() {
       return token == generation && request == operation && pending != null;
+    }
+
+    boolean sameWorkoutSession() {
+      return token == generation && workoutSession == workoutSessionId && ready;
+    }
+
+    boolean workoutRecording() {
+      return userStartedWorkout && workoutActive;
+    }
+
+    void reportWorkout(ReadableMap data) {
+      if (!sameWorkoutSession() || !workoutRecording()) return;
+      WritableMap event = Arguments.createMap();
+      event.putString("kind", "workout");
+      WritableMap copy = Arguments.createMap();
+      copy.merge(data);
+      event.putMap("data", copy);
+      emit("deviceFeature", event);
     }
 
     void post(Runnable callback) {
@@ -1839,12 +1865,15 @@ final class BandConnectionManager {
         if (action.equals("workout") && result instanceof ReadableMap) {
           if (options.hasKey("sport")) workoutSport = options.getString("sport");
           String ctrl = options.getString("control");
+          if ("START".equals(ctrl)) startWorkoutSessionTelemetry(ctrl);
           updateWorkout((ReadableMap) result, ctrl);
           if ("STOP".equals(ctrl)) emitLiveWorkoutUpdate((ReadableMap) result);
-          if ("START".equals(ctrl) || "PAUSE".equals(ctrl) || "RESUME".equals(ctrl) || "STOP".equals(ctrl)) {
-            startWorkoutSessionTelemetry(ctrl);
-            if ("START".equals(ctrl) && readNum((ReadableMap) result, "stepCount") >= 0)
+          if ("START".equals(ctrl)) {
+            if (readNum((ReadableMap) result, "stepCount") >= 0)
               directWorkoutSteps.update((long) readNum((ReadableMap) result, "stepCount"));
+            emitLiveWorkoutUpdate((ReadableMap) result);
+          } else if ("PAUSE".equals(ctrl) || "RESUME".equals(ctrl) || "STOP".equals(ctrl)) {
+            startWorkoutSessionTelemetry(ctrl);
           } else {
             emitLiveWorkoutUpdate((ReadableMap) result);
           }

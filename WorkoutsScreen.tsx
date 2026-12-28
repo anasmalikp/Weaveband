@@ -9,10 +9,9 @@ import {
 } from 'react-native';
 import type { Palette } from './theme';
 import { recordTime, type DeviceRecord } from './health';
-import WorkoutMotion from './WorkoutMotion';
 import WorkoutRoute from './WorkoutRoute';
 import WorkoutActivityPanel from './WorkoutActivityPanel';
-import { FitnessTile, cardBackground, tilePalette } from './UiGraphics';
+import { cardBackground, tilePalette } from './UiGraphics';
 import {
   activities,
   activityFor,
@@ -244,14 +243,11 @@ export default function WorkoutsScreen({
               ? ` · Strain ${strainScore.toFixed(1)}`
               : ''}
           </Text>
-          <WorkoutMotion
-            kind={key ? activityFor(key).kind : 'fitness'}
-            colors={colors}
-            playing={false}
-            size={120}
-          />
-          <Text style={s.timer}>{workoutClock(recordedSeconds(c.record))}</Text>
-          <Text style={s.caption}>Recorded duration</Text>
+          {!key && (
+            <Text style={s.timer}>
+              {workoutClock(recordedSeconds(c.record))}
+            </Text>
+          )}
         </View>
         {isAuto && (
           <View style={s.card}>
@@ -314,12 +310,14 @@ export default function WorkoutsScreen({
         ) : (
           metricGrid(c.record, false, key)
         )}
-        <WorkoutRoute
-          key={`${String(c.record.date)}:${String(c.record.crc)}`}
-          record={c.record}
-          supported={c.gpsSupported}
-          colors={colors}
-        />
+        {(!key || activityFor(key).outdoor) && (
+          <WorkoutRoute
+            key={`${String(c.record.date)}:${String(c.record.crc)}`}
+            record={c.record}
+            supported={c.gpsSupported}
+            colors={colors}
+          />
+        )}
         <View style={s.card}>
           <Text style={s.smallTitle}>Session details</Text>
           <Text style={s.body}>Started · {recordTime(c.record)}</Text>
@@ -362,36 +360,25 @@ export default function WorkoutsScreen({
           </View>
         )}
         <View style={s.grid}>
-          {activities.map((activity, index) => {
-            const tone = tilePalette(activity.key, colors);
+          {activities.map(activity => {
             return (
-              <FitnessTile
+              <Pressable
                 key={activity.key}
-                kind={activity.key}
-                colors={colors}
-                index={index}
                 accessibilityRole="button"
                 accessibilityLabel={`Open ${activity.title.toLowerCase()}`}
                 onPress={() => c.choose(activity.key)}
                 style={s.activityCard}
               >
-                <WorkoutMotion
-                  kind={activity.kind}
-                  colors={colors}
-                  playing={false}
-                  size={74}
-                  accentColor={tone.accent}
-                />
                 <Text style={s.smallTitle} numberOfLines={2}>
                   {activity.title}
                 </Text>
                 <Text style={s.caption} numberOfLines={2}>
                   {activity.subtitle}
                 </Text>
-                <Text style={[s.arrow, { color: tone.accent }]}>
-                  {'Open \u203a'}
+                <Text style={s.caption}>
+                  {activity.outdoor ? 'Outdoor' : 'Indoor'}
                 </Text>
-              </FitnessTile>
+              </Pressable>
             );
           })}
         </View>
@@ -408,70 +395,58 @@ export default function WorkoutsScreen({
   const phase = session?.phase;
   const recording = phase === 'running' || phase === 'paused';
   const otherActive = c.active && c.session?.sport !== c.selected;
-  const stateLabel =
-    c.working && c.working !== 'history'
-      ? 'Waiting for your band…'
-      : phase === 'running'
-      ? 'IN PROGRESS'
-      : phase === 'paused'
-      ? 'PAUSED'
-      : phase === 'finished'
-      ? 'WORKOUT COMPLETE'
-      : 'READY WHEN YOU ARE';
-  const samples = session?.samples ?? [];
   return (
     <View style={s.page}>
       {button('All workouts', back, true, true)}
-      <View
-        style={[
-          s.hero,
-          cardBackground(colors, tilePalette(activity.key, colors).accent),
-        ]}
-      >
-        <Text style={s.eyebrow}>
-          {activity.outdoor ? 'OUTDOOR' : 'INDOOR'} · {stateLabel}
-        </Text>
+      <View style={s.sessionHeader}>
         <Text style={s.title}>{activity.title}</Text>
-        <Text style={s.body}>{activity.subtitle}</Text>
-        {!recording && (
-          <WorkoutMotion
-            kind={activity.kind}
-            colors={colors}
-            playing={foreground && !session}
-            size={104}
-          />
-        )}
-        {!!c.error && (
-          <Text accessibilityRole="alert" style={s.errorText}>
-            {c.error}
-          </Text>
-        )}
+        <Text style={s.body}>
+          {phase === 'paused'
+            ? 'Paused'
+            : recording
+            ? 'Workout in progress'
+            : phase === 'finished'
+            ? 'Session summary'
+            : activity.subtitle}
+        </Text>
+      </View>
+      {!!c.error && (
+        <Text accessibilityRole="alert" style={s.errorText}>
+          {c.error}
+        </Text>
+      )}
+      <WorkoutActivityPanel
+        sport={activity.key}
+        session={session}
+        now={now}
+        colors={colors}
+      />
+      <View style={s.sessionControls}>
         {otherActive ? (
           button('Return to active workout', () => c.choose(c.session!.sport))
         ) : recording ? (
-          <>
-            {c.canPause &&
-              button(
-                phase === 'paused' ? 'Resume workout' : 'Pause workout',
-                () =>
-                  c.control(
-                    phase === 'paused' ? 'RESUME' : 'PAUSE',
-                    activity.key,
-                  ),
-                c.canControl,
-              )}
-            {button(
-              'Finish workout',
-              () => setFinish(true),
-              c.canControl,
-              true,
+          <View style={s.controlRow}>
+            {c.canPause && (
+              <View style={s.controlSlot}>
+                {button(
+                  phase === 'paused' ? 'Resume workout' : 'Pause workout',
+                  () =>
+                    c.control(
+                      phase === 'paused' ? 'RESUME' : 'PAUSE',
+                      activity.key,
+                    ),
+                  c.canControl,
+                  true,
+                )}
+              </View>
             )}
-          </>
+            <View style={s.controlSlot}>
+              {button('Finish workout', () => setFinish(true), c.canControl)}
+            </View>
+          </View>
         ) : (
           button(
-            phase === 'finished'
-              ? 'Start another session'
-              : `Start ${activity.title.toLowerCase()}`,
+            phase === 'finished' ? 'Start another session' : 'Start workout',
             () => c.control('START', activity.key),
             c.canStartSport(activity.key),
           )
@@ -479,23 +454,16 @@ export default function WorkoutsScreen({
         {!c.canControl && (
           <Text style={s.caption}>
             {connected
-              ? 'This band has not reported support for starting workouts from the app.'
+              ? 'This band does not support starting workouts from the app.'
               : 'Connect your band to start this activity.'}
           </Text>
         )}
         {connected && c.canControl && !c.canStartSport(activity.key) && (
           <Text style={s.caption}>
-            Start this activity on the band. This firmware only accepts a
-            generic fitness session from the app.
+            This firmware only accepts a generic fitness session from the app.
           </Text>
         )}
       </View>
-      <WorkoutActivityPanel
-        sport={activity.key}
-        session={session}
-        now={now}
-        colors={colors}
-      />
       {activity.outdoor && (session?.route?.length ?? 0) > 1 && (
         <WorkoutRoute
           record={{
@@ -514,60 +482,12 @@ export default function WorkoutsScreen({
             GPS · {String(session.data.gpsSignal).toLowerCase()}
           </Text>
         )}
-      <View style={s.card}>
-        <Text style={s.smallTitle}>Heart-rate trend</Text>
-        {samples.length > 1 ? (
-          <>
-            <View
-              style={s.chart}
-              accessible
-              accessibilityLabel={`${
-                samples.length
-              } heart-rate readings from ${Math.min(
-                ...samples.map(sample => sample.bpm),
-              )} to ${Math.max(
-                ...samples.map(sample => sample.bpm),
-              )} beats per minute`}
-            >
-              {samples.map((sample, i) => (
-                <View
-                  key={i}
-                  style={[
-                    s.bar,
-                    {
-                      height: Math.max(6, (sample.bpm / 254) * 66),
-                    },
-                  ]}
-                />
-              ))}
-            </View>
-            <Text style={s.caption}>
-              {Math.min(...samples.map(sample => sample.bpm))}–
-              {Math.max(...samples.map(sample => sample.bpm))} bpm ·{' '}
-              {samples.length} band readings
-            </Text>
-          </>
-        ) : (
-          <Text style={s.body}>
-            Your trend appears as the band sends heart-rate readings.
-          </Text>
-        )}
-      </View>
-      <View style={s.card}>
-        <Text style={s.smallTitle}>
-          {phase === 'finished' ? 'Nice work.' : 'Before you begin'}
-        </Text>
-        <Text style={s.body}>
-          {phase === 'finished'
-            ? 'These are the last values received during your session. The saved summary appears below once your band stores it.'
-            : activity.hint}
-        </Text>
+      {phase === 'finished' && (
         <Text style={s.caption}>
-          Live readings come from your band. Pull down to update saved records.
-          Missing values appear as —.
+          Your band’s saved summary will appear after syncing.
         </Text>
-      </View>
-      {history(activity.key)}
+      )}
+      {!recording && history(activity.key)}
       <Modal
         transparent
         visible={finish}
@@ -598,9 +518,11 @@ export default function WorkoutsScreen({
 }
 const styles = (c: Palette) =>
   StyleSheet.create({
-    page: {
-      gap: 16,
-    },
+    page: { gap: 16, width: '100%', maxWidth: 760, alignSelf: 'center' },
+    sessionHeader: { paddingHorizontal: 4, paddingVertical: 8, gap: 6 },
+    sessionControls: { gap: 12 },
+    controlRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+    controlSlot: { flexGrow: 1, flexBasis: 150, minWidth: 120 },
     title: {
       fontSize: 24,
       fontWeight: '700',
@@ -629,12 +551,13 @@ const styles = (c: Palette) =>
       gap: 12,
     },
     activityCard: {
-      flexBasis: '48%',
-      flexGrow: 0,
-      height: 242,
-      padding: 16,
-      gap: 9,
-      borderRadius: 22,
+      flexBasis: '45%',
+      flexGrow: 1,
+      minWidth: 140,
+      minHeight: 116,
+      padding: 18,
+      gap: 8,
+      borderRadius: 18,
       borderWidth: 1,
       borderColor: c.border,
       backgroundColor: c.surface,
@@ -767,18 +690,6 @@ const styles = (c: Palette) =>
     chipTextActive: {
       color: c.accent,
       fontWeight: '700',
-    },
-    chart: {
-      height: 72,
-      flexDirection: 'row',
-      alignItems: 'flex-end',
-      gap: 2,
-    },
-    bar: {
-      flex: 1,
-      maxWidth: 10,
-      backgroundColor: c.action,
-      borderRadius: 3,
     },
     backdrop: {
       flex: 1,

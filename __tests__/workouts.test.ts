@@ -10,7 +10,14 @@ import {
   workoutCadence,
   workoutActivityCounts,
   canStartSport,
+  sportKey,
 } from '../workouts';
+
+test('saved gym and fitness labels use the fitness presentation', () => {
+  for (const sportType of ['Fitness', 'FITNESS', 'Gym', 'gym workout']) {
+    expect(sportKey({ sportType })).toBe('FITNESS');
+  }
+});
 
 test('GPS support uses band workout evidence, never AGPS alone or an empty history', () => {
   expect(workoutGpsSupport({ agps: true }, [])).toBeUndefined();

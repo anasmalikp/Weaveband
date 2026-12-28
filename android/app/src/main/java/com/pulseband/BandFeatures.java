@@ -1256,12 +1256,22 @@ final class BandFeatures {
     ESportType type = ESportType.valueOf(o.getString("sport"));
     String control = o.getString("control");
     if (support.isSupportSportStatus()) {
+      final int callEpoch = epoch;
+      WorkoutReportRouter<ReadableMap> reports = new WorkoutReportRouter<>(
+          () -> callEpoch == epoch && r.sameWorkoutSession(), r::current,
+          r::workoutRecording, r::resolve, r::reportWorkout);
       ISportControlOptListener l =
           listener(
               ISportControlOptListener.class,
               (name, args) ->
-                  r.post(
+                  handler.post(
                       () -> {
+                        if (callEpoch != epoch || !r.sameWorkoutSession()) return;
+                        if (name.equals("onSportControlDataChange") && args.length > 0 && args[0] != null) {
+                          reports.deliver(snapshot(args[0]));
+                          return;
+                        }
+                        if (!r.current()) return;
                         if (name.equals("onSportControlOptFail"))
                           r.reject("The band could not change workout state.");
                         if (name.equals("onSportControlOptSuccess")) {
@@ -1278,7 +1288,6 @@ final class BandFeatures {
                           }
                           r.resolve(m);
                         }
-                        if (name.equals("onSportControlDataChange")) r.resolve(snapshot(args[0]));
                       }));
       if (control.equals("READ")) sdk.readSportControlInfo(r::write, type, l);
       else sdk.setSportControlInfo(r::write, ESportControlType.valueOf(control), type, l);
@@ -1295,7 +1304,7 @@ final class BandFeatures {
                       () -> {
                         if (!r.current()) {
                           // Preserve unsolicited updates after this command resolves, since SDK keeps a single listener.
-                          if (callEpoch == epoch) {
+                          if (callEpoch == epoch && r.sameWorkoutSession() && r.workoutRecording()) {
                             if (name.equals("onSportModelStateChange") && args.length > 0) {
                               WritableMap ev = Arguments.createMap();
                               ev.putString("kind", "workout");

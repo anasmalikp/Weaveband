@@ -151,10 +151,20 @@ export type WorkoutSummary = { title: string; phase: WorkoutPhase };
 export const activityFor = (key: SportKey) =>
   activities.find(activity => activity.key === key)!;
 export function sportKey(record: DeviceRecord): SportKey | undefined {
+  const label =
+    typeof record.sportType === 'string'
+      ? record.sportType
+          .trim()
+          .toUpperCase()
+          .replace(/[\s-]+/g, '_')
+      : undefined;
+  if (label === 'GYM' || label === 'GYM_WORKOUT' || label === 'FITNESS')
+    return 'FITNESS';
   return activities.find(
     activity =>
       activity.key === record.sportKey ||
       activity.key === record.sportType ||
+      activity.title.toUpperCase().replace(/[\s-]+/g, '_') === label ||
       activity.id === record.sportType ||
       activity.id === record.sportModeType,
   )?.key;

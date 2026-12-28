@@ -17,7 +17,8 @@ public final class WorkoutTelemetryPolicyTest {
     assert WorkoutTelemetryPolicy.validHeart(82, "STATE_HEART_DETECT");
     assert !WorkoutTelemetryPolicy.validHeart(82, "STATE_HEART_WEAR_ERROR");
     assert !WorkoutTelemetryPolicy.validHeart(0, "STATE_HEART_NORMAL");
-    assert WorkoutTelemetryPolicy.staleHeart(26000, 1000, 0);
+    assert !WorkoutTelemetryPolicy.staleHeart(26000, 1000, 0);
+    assert WorkoutTelemetryPolicy.staleHeart(46000, 1000, 0);
     assert !WorkoutTelemetryPolicy.staleHeart(26000, 1000, 24000);
     assert !WorkoutTelemetryPolicy.mayStartHeart(5000, 1000, 0, 1);
     assert WorkoutTelemetryPolicy.mayStartHeart(32000, 1000, 0, 1);

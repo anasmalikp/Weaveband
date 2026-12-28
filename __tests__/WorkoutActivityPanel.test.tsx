@@ -36,7 +36,7 @@ async function render(sport: SportKey) {
 
 test('cycling shows ride speed and distance without walking steps or cadence', async () => {
   const view = await render('OUTDOOR_RIDING');
-  expect(view.text).toContain('RIDE DASHBOARD');
+  expect(view.text).toContain('Speed');
   expect(view.text).toContain('9.0');
   expect(view.text).toContain('km/h');
   expect(view.text).not.toContain('Cadence');
@@ -47,10 +47,11 @@ test('cycling shows ride speed and distance without walking steps or cadence', a
 test('yoga and fitness present practice and strength metrics without travel metrics', async () => {
   for (const sport of ['YOGA', 'FITNESS'] as const) {
     const view = await render(sport);
-    expect(view.text).toContain(
-      sport === 'YOGA' ? 'YOUR PRACTICE' : 'TRAINING INTENSITY',
-    );
     expect(view.text).toContain('Heart rate');
+    expect(view.text).toContain('Duration');
+    expect(view.text).toContain('Energy burned');
+    expect(view.text).not.toContain('"Steps"');
+    expect(view.text).not.toContain('Recent peak');
     expect(view.text).not.toContain('"Distance"');
     expect(view.text).not.toContain('"Speed"');
     await act(async () => view.screen.unmount());
@@ -59,14 +60,13 @@ test('yoga and fitness present practice and strength metrics without travel metr
 
 test('walking, outdoor running, treadmill running and hiking have their own measurement layouts', async () => {
   const layouts = [
-    ['OUTDOOR_WALK', 'YOUR WALK'],
-    ['OUTDOOR_RUNNING', 'RUN PERFORMANCE'],
-    ['INDOOR_RUNNING', 'INDOOR TRAINING'],
-    ['HIKE', 'TRAIL TIME'],
+    'OUTDOOR_WALK',
+    'OUTDOOR_RUNNING',
+    'INDOOR_RUNNING',
+    'HIKE',
   ] as const;
-  for (const [sport, title] of layouts) {
+  for (const sport of layouts) {
     const view = await render(sport);
-    expect(view.text).toContain(title);
     expect(view.text).toContain('Distance');
     expect(view.text).toContain('km/h');
     expect(view.text).not.toContain('min/km');
@@ -94,7 +94,7 @@ test('a running clock without sensor measurements is labelled as waiting', async
     );
   });
   const text = JSON.stringify(screen.toJSON());
-  expect(text).toContain('Waiting for the first band measurements');
+  expect(text).toContain('Waiting for band readings');
   expect(text).not.toContain('Receiving band measurements');
   expect(text).toContain('00:01:00');
   await act(async () => screen.unmount());

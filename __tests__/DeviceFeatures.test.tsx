@@ -593,8 +593,8 @@ test('has dedicated workout screens and keeps an active session across navigatio
     control: 'START',
     sportType: 'OUTDOOR_WALK',
   });
-  await press('Start outdoor walk');
-  expect(text()).toContain('IN PROGRESS');
+  await press('Start workout');
+  expect(text()).toContain('Workout in progress');
   await act(async () =>
     DeviceEventEmitter.emit('BandEvent', {
       type: 'deviceFeature',
@@ -617,14 +617,14 @@ test('has dedicated workout screens and keeps an active session across navigatio
   expect(text()).not.toContain('min/km');
   await press('Settings');
   await press('Workouts');
-  expect(text()).toContain('IN PROGRESS');
+  expect(text()).toContain('Workout in progress');
   expect(text()).toContain('1.50');
   mockAPI.deviceCommand.mockResolvedValueOnce({
     control: 'PAUSE',
     sportType: 'OUTDOOR_WALK',
   });
   await press('Pause workout');
-  expect(text()).toContain('PAUSED');
+  expect(text()).toContain('Paused');
   mockAPI.deviceCommand.mockResolvedValueOnce({
     control: 'RESUME',
     sportType: 'OUTDOOR_WALK',
@@ -636,11 +636,52 @@ test('has dedicated workout screens and keeps an active session across navigatio
     sportType: 'OUTDOOR_WALK',
   });
   await press('End workout');
-  expect(text()).toContain('WORKOUT COMPLETE');
+  expect(text()).toContain('Workout complete');
   expect(mockAPI.deviceCommand).toHaveBeenLastCalledWith('workout', {
     sport: 'OUTDOOR_WALK',
     control: 'STOP',
   });
+});
+
+test('fitness shows only heart rate, duration and energy while real readings change after Start', async () => {
+  await press('Workouts');
+  await press('Open fitness');
+  mockAPI.deviceCommand.mockResolvedValueOnce({
+    control: 'START',
+    sportType: 'FITNESS',
+  });
+  await press('Start workout');
+  for (const bpm of [112, 138]) {
+    await act(async () =>
+      DeviceEventEmitter.emit('VeepooLiveWorkoutUpdate', {
+        sportType: 'FITNESS',
+        runState: 'RUNNING',
+        durationSeconds: 90,
+        heartRateBpm: bpm,
+        heartMeasuredAt: Date.now(),
+        measuredAt: Date.now(),
+        calories: 18.5,
+        steps: 5000,
+        distanceMeters: 2600,
+        clockOnly: false,
+      }),
+    );
+    expect(text()).toContain(String(bpm));
+  }
+  const readings = screen.root.findAll(
+    n =>
+      typeof n.props.testID === 'string' &&
+      n.props.testID.startsWith('workout-reading-'),
+  );
+  expect([...new Set(readings.map(n => n.props.testID))].sort()).toEqual([
+    'workout-reading-duration',
+    'workout-reading-energy',
+    'workout-reading-heart',
+  ]);
+  expect(text()).toContain('18.5');
+  expect(text()).not.toContain('Heart-rate trend');
+  expect(text()).not.toContain('Recent peak');
+  expect(text()).not.toContain('Recent sessions');
 });
 
 test('failed start and stale acknowledgments do not create a running workout', async () => {
@@ -650,9 +691,9 @@ test('failed start and stale acknowledgments do not create a running workout', a
   mockAPI.deviceCommand.mockRejectedValueOnce(
     new Error('Unsupported activity'),
   );
-  await press('Start cycling');
+  await press('Start workout');
   expect(text()).toContain('Unsupported activity');
-  expect(text()).not.toContain('IN PROGRESS');
+  expect(text()).not.toContain('Workout in progress');
   let complete!: (value: unknown) => void;
   mockAPI.deviceCommand.mockImplementationOnce(
     () =>
@@ -661,13 +702,13 @@ test('failed start and stale acknowledgments do not create a running workout', a
       }),
   );
   await act(async () => {
-    control('Start cycling').props.onPress();
+    control('Start workout').props.onPress();
   });
   await act(async () => screen.update(<Harness connected={false} />));
   await act(async () =>
     complete({ control: 'START', sportType: 'OUTDOOR_RIDING' }),
   );
-  expect(text()).not.toContain('IN PROGRESS');
+  expect(text()).not.toContain('Workout in progress');
 });
 
 test('saved sessions open a summary with activity-specific metrics', async () => {

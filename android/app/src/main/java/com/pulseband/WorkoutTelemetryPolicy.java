@@ -18,7 +18,8 @@ final class WorkoutTelemetryPolicy {
   }
 
   static boolean staleHeart(long now, long started, long measured) {
-    return started > 0 && now - Math.max(started, measured) >= 25000;
+    return started > 0 && (measured >= started
+        ? now - measured >= 25000 : now - started >= 45000);
   }
 
   static boolean mayStartHeart(long now, long lastStart, long measured, int attempts) {

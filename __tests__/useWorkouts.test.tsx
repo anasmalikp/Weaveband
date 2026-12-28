@@ -437,10 +437,16 @@ test('native live sampling prevents a second JS polling loop while push measurem
       DeviceEventEmitter.emit('BandEvent', {
         type: 'deviceFeature',
         kind: 'workout',
-        data: { runState: 'RUNNING', stepCount: 4351 },
+        data: {
+          runState: 'RUNNING',
+          sportType: 'FITNESS',
+          stepCount: 4351,
+          heartRate: 0,
+        },
       }),
     );
     expect(controller!.session?.data.stepCount).toBe(30);
+    expect(controller!.session?.sport).toBe('OUTDOOR_WALK');
     await act(async () => controller.control('STOP'));
     expect(controller!.session?.data.stepCount).toBe(30);
   } finally {

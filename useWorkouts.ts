@@ -198,10 +198,17 @@ export function useWorkouts({
   // Native live events own session-normalized counters. Raw control/report packets
   // can contain daily totals; never let those overwrite the session counter.
   const controlRecord = useCallback(
-    (value: DeviceRecord, action?: string): DeviceRecord => {
+    (
+      value: DeviceRecord,
+      action?: string,
+      requestedSport?: SportKey,
+    ): DeviceRecord => {
       if (!api.nativeWorkoutTelemetry) return value;
+      const sport =
+        requestedSport ?? current.current?.sport ?? selection.current;
       return {
         ...value,
+        ...(sport ? { sportType: sport, sportKey: sport } : {}),
         stepCount:
           action === 'START'
             ? 0
@@ -268,6 +275,15 @@ export function useWorkouts({
         return;
       const data = controlRecord(event.data as DeviceRecord);
       const incomingPhase = workoutPhase(data);
+      // Native has already converted these packets into session-scoped live
+      // events. Processing both streams can overwrite fresh values or change
+      // the selected sport using a legacy/default sport identifier.
+      if (
+        api.nativeWorkoutTelemetry &&
+        incomingPhase !== 'finished' &&
+        incomingPhase !== 'idle'
+      )
+        return;
       if (
         incomingPhase === 'idle' &&
         current.current?.phase === 'running' &&
@@ -410,7 +426,7 @@ export function useWorkouts({
             throw new Error(
               'The band did not confirm the workout state. Try checking the session again.',
             );
-          const data = controlRecord(value as DeviceRecord, action);
+          const data = controlRecord(value as DeviceRecord, action, key);
           const phase = workoutPhase(data);
           // Read acknowledgments without state/telemetry must not fabricate live progress.
           if (
