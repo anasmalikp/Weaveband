@@ -184,7 +184,7 @@ test('shows only the name configured in Settings and preserves its capitalizatio
     screen.unmount();
     screen = Renderer.create(<App />);
   });
-  expect(text()).toContain('vanta');
+  expect(bandControlValue()).toContain('vanta');
   expect(text()).not.toContain('Vanta');
   expect(text()).not.toContain('Factory name');
   await press('Open settings');
@@ -203,7 +203,7 @@ test('shows only the name configured in Settings and preserves its capitalizatio
     }).length,
   ).toBeGreaterThan(0);
   await press('Back');
-  expect(text()).toContain('Morning band');
+  expect(bandControlValue()).toContain('Morning band');
   expect(text()).not.toContain('Factory name');
 });
 
@@ -330,23 +330,49 @@ function text() {
     .flat()
     .join(' ');
 }
+function bandControlValue() {
+  return String(
+    screen.root.findAll(n => n.props.accessibilityLabel === 'Band status')[0]
+      ?.props.accessibilityValue?.text ?? '',
+  );
+}
+async function bandPanelText() {
+  await press('Band status');
+  const value = text();
+  await press('Close band panel');
+  return value;
+}
 async function pull() {
   await act(async () => {
     await screen.root.findByType(RefreshControl).props.onRefresh();
   });
 }
 async function press(label: string) {
-  const button = screen.root
-    .findAll(
-      node =>
-        node.props.accessibilityRole === 'button' &&
-        typeof node.props.onPress === 'function',
-    )
-    .find(
-      node =>
-        node.props.accessibilityLabel === label ||
-        node.findAllByType(Text).some(t => t.props.children === label),
-    );
+  const findButton = () =>
+    screen.root
+      .findAll(
+        node =>
+          node.props.accessibilityRole === 'button' &&
+          typeof node.props.onPress === 'function',
+      )
+      .find(
+        node =>
+          node.props.accessibilityLabel === label ||
+          node.findAllByType(Text).some(t => t.props.children === label),
+      );
+  let button = findButton();
+  if (
+    !button &&
+    [
+      'Manage band',
+      'Manage saved band',
+      'Connect your band',
+      'Sign in to connect',
+    ].includes(label)
+  ) {
+    await press('Band status');
+    button = findButton();
+  }
   if (!button) {
     throw new Error(`Missing button: ${label}`);
   }
@@ -571,7 +597,7 @@ test('syncs multiple sleep sessions and keeps them visible on disconnect', async
   expect(NativeModules.Band.readSleep).toHaveBeenCalledTimes(2);
   await emit({ type: 'state', state: 'disconnected' });
   expect(text()).toContain('23:10');
-  expect(text()).toContain('Saved readings are still available');
+  expect(bandControlValue()).toMatch(/not connected/i);
 });
 test('distinguishes empty sleep history from a failed sync', async () => {
   await emit({ type: 'state', state: 'connected' });
@@ -582,7 +608,7 @@ test('distinguishes empty sleep history from a failed sync', async () => {
     new Error('Sleep sync timed out'),
   );
   await pull();
-  expect(text()).toContain('Sleep sync timed out');
+  expect(await bandPanelText()).toContain('Sleep sync timed out');
 });
 afterEach(async () => {
   await act(async () => screen.unmount());
@@ -611,7 +637,7 @@ test('app-open restores persisted readings before connecting, even when offline'
     screen = Renderer.create(<App />);
   });
   expect(text()).toContain('6,789');
-  expect(text()).toContain('Last successful sync');
+  expect(await bandPanelText()).toContain('Last sync');
   expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
 });
 
@@ -646,7 +672,7 @@ test('returning to foreground uses the same sync flow and failed pull ends its i
   );
   await pull();
   expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(false);
-  expect(text()).toContain('Bluetooth is disabled');
+  expect(await bandPanelText()).toContain('Bluetooth is disabled');
   expect(text()).toContain('1,234');
 });
 test('shows no fabricated measurements and blocks measurement until connected', async () => {
@@ -713,7 +739,7 @@ test('pull-to-refresh updates quietly without disabling measurement controls', a
   expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(false);
   await press('Back');
   expect(text()).toContain('75%');
-  expect(text()).toContain('Learning battery life');
+  expect(bandControlValue()).toContain('75%');
 });
 
 test('a disconnected sync cannot block new measurements or replay queued ones', async () => {
@@ -741,7 +767,7 @@ test('a disconnected sync cannot block new measurements or replay queued ones', 
   await act(async () => {
     heart.props.onPress();
   });
-  expect(text()).toContain('Working with your band');
+  expect(bandControlValue()).toContain('Syncing');
   expect(NativeModules.Band.startHeart).not.toHaveBeenCalled();
   await emit({ type: 'state', state: 'disconnected' });
   expect(screen.root.findByType(RefreshControl).props.refreshing).toBe(false);
@@ -778,7 +804,7 @@ test('reconnects the remembered band after an unexpected disconnect', async () =
       await jest.advanceTimersByTimeAsync(2000);
     });
     expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
-    expect(text()).toContain('Band connected');
+    expect(bandControlValue()).toContain('Connected');
   } finally {
     jest.useRealTimers();
   }
@@ -889,12 +915,12 @@ test('switching bands ignores old connection and activity events and refreshes o
     address: previous,
     activityLabel: 'Old band report',
   });
-  expect(text()).toContain('Evening band');
-  expect(text()).toContain('Band connected');
+  expect(bandControlValue()).toContain('Evening band');
+  expect(bandControlValue()).toContain('Connected');
   expect(text()).not.toContain('Old band report');
   NativeModules.Band.saveHealthCache.mockClear();
   await pull();
-  expect(text()).toContain('Band connected');
+  expect(bandControlValue()).toContain('Connected');
   expect(NativeModules.Band.saveHealthCache).toHaveBeenCalled();
   expect(
     NativeModules.Band.saveHealthCache.mock.calls.every(
@@ -925,7 +951,7 @@ test('scans, verifies a selected band, and reads battery before activity', async
   await emit({ type: 'state', state: 'connected' });
   await press('Back');
   expect(text()).toContain('80%');
-  expect(text()).toContain('Charging');
+  expect(await bandPanelText()).toContain('Charging');
 });
 
 test('goal rings use saved targets and remain visible offline', async () => {
@@ -1161,6 +1187,7 @@ test('requires sign in before scanning or connecting a band', async () => {
     screen.unmount();
     screen = Renderer.create(<App />);
   });
+  await press('Band status');
   expect(text()).toContain('Sign in to connect');
   await press('Sign in to connect');
   expect(text()).toContain('Sign in to Weave Band');
@@ -1179,6 +1206,28 @@ test('refresh during a workout keeps live recording active without launching his
   NativeModules.Band.readActivity.mockClear();
   await pull();
   expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
-  expect(text()).toContain('Workout recording. Live measurements continue');
+  expect(bandControlValue()).toContain('Recording');
   expect(text()).not.toContain('Band unavailable.');
+});
+
+test('band controls float outside scrolling content and open without reading the band', async () => {
+  await emit({ type: 'state', state: 'connected' });
+  await pull();
+  const control = require('../BandStatusCard').default;
+  expect(
+    screen.root.findByType(ScrollView).findAllByType(control),
+  ).toHaveLength(0);
+  expect(
+    screen.root.findAllByProps({ testID: 'health-sync-status' }),
+  ).toHaveLength(0);
+  expect(text()).not.toContain('Choose a section to open');
+  expect(text()).not.toContain('Ready for your day');
+  NativeModules.Band.readBattery.mockClear();
+  NativeModules.Band.readActivity.mockClear();
+  await press('Band status');
+  expect(text()).toContain('Manage band');
+  expect(text()).toContain('Last sync');
+  await press('Close band panel');
+  expect(NativeModules.Band.readBattery).not.toHaveBeenCalled();
+  expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
 });

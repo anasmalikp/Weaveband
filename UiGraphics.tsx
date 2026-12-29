@@ -503,7 +503,6 @@ export function GoalRing({
       </View>
       <Text style={[s.title, { color: colors.text }]}>{title}</Text>
       <Text style={[s.detail, { color: colors.caption }]}>{detail}</Text>
-      <Text style={[s.detail, { color: colors.accent }]}>View details ›</Text>
     </Pressable>
   );
 }

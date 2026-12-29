@@ -8,7 +8,6 @@ import React, {
   useState,
 } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Image,
   AppState,
@@ -1555,967 +1554,1012 @@ function Dashboard() {
     });
   return (
     <SafeAreaView testID="dashboard" style={s.safe}>
-      <View pointerEvents="none" accessible={false} style={s.backdrop} />
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
-      {page !== 'Home' && (
-        <View style={s.pageHeader}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={goBack}
-            style={s.backButton}
-          >
-            <Text style={s.backText}>← Back</Text>
-          </Pressable>
-          <Text accessibilityRole="header" style={s.pageTitle}>
-            {page === 'Band' ? 'Your band' : page}
-          </Text>
-          <View style={s.headerSpacer} />
-        </View>
-      )}
-      <ScrollView
-        onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
-        scrollEnabled={!scrubbingHeart}
-        ref={scroll}
-        contentOffset={{
-          x: 0,
-          y: scrollPositions.current[scrollKey(page)] ?? 0,
-        }}
-        onScrollBeginDrag={() => {
-          pendingScroll.current = null;
-        }}
-        onScroll={event => {
-          if (pendingScroll.current === null) {
-            scrollPositions.current[scrollKey(page)] =
-              event.nativeEvent.contentOffset.y;
+      <View style={s.frame}>
+        <View pointerEvents="none" accessible={false} style={s.backdrop} />
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+        {page !== 'Home' && (
+          <View style={s.pageHeader}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back"
+              onPress={goBack}
+              style={s.backButton}
+            >
+              <Text style={s.backText}>‹</Text>
+            </Pressable>
+            <Text
+              accessibilityRole="header"
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={s.pageTitle}
+            >
+              {page === 'Band' ? 'Your band' : page}
+            </Text>
+            <View style={s.headerSpacer} />
+          </View>
+        )}
+        <ScrollView
+          onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
+          scrollEnabled={!scrubbingHeart}
+          ref={scroll}
+          contentOffset={{
+            x: 0,
+            y: scrollPositions.current[scrollKey(page)] ?? 0,
+          }}
+          onScrollBeginDrag={() => {
+            pendingScroll.current = null;
+          }}
+          onScroll={event => {
+            if (pendingScroll.current === null) {
+              scrollPositions.current[scrollKey(page)] =
+                event.nativeEvent.contentOffset.y;
+            }
+          }}
+          scrollEventThrottle={16}
+          onContentSizeChange={() => {
+            if (pendingScroll.current === null) return;
+            const y = pendingScroll.current;
+            scroll.current?.scrollTo({ y, animated: false });
+            pendingScroll.current = null;
+          }}
+          contentContainerStyle={[
+            s.page,
+            {
+              maxWidth: pageWidth,
+              paddingHorizontal: pagePadding,
+              paddingTop: page === 'Home' ? 10 : 24,
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={pullRefresh}
+              enabled={connected && !measuring && !advancedMeasurement}
+              tintColor={colors.accent}
+              colors={[colors.accent]}
+              progressBackgroundColor={colors.surface}
+            />
           }
-        }}
-        scrollEventThrottle={16}
-        onContentSizeChange={() => {
-          if (pendingScroll.current === null) return;
-          const y = pendingScroll.current;
-          scroll.current?.scrollTo({ y, animated: false });
-          pendingScroll.current = null;
-        }}
-        contentContainerStyle={[
-          s.page,
-          { maxWidth: pageWidth, paddingHorizontal: pagePadding },
-        ]}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={pullRefresh}
-            enabled={connected && !measuring && !advancedMeasurement}
-            tintColor={colors.accent}
-            colors={[colors.accent]}
-            progressBackgroundColor={colors.surface}
-          />
-        }
-      >
-        {(page === 'Home' || page === 'Band') && (
-          <>
-            <View style={s.row}>
-              <View style={s.headerIdentity}>
-                <Text style={s.brand}>
-                  weave<Text style={s.accent}>band.</Text>
-                </Text>
-                <Text style={s.bandNameHeader} numberOfLines={1}>
-                  {bandLabel}
+        >
+          {page === 'Home' && (
+            <View style={s.homeHeader}>
+              <View style={s.homeIdentity}>
+                <Text style={s.homeTitle}>Today</Text>
+                <Text style={s.caption}>
+                  {new Date().toLocaleDateString(undefined, {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                  })}
                 </Text>
               </View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Account and cloud sync"
                 onPress={() => setAccountOpen(true)}
-                style={[s.secondary, s.accountPill]}
+                style={s.accountAvatar}
               >
-                <Text style={[s.buttonText, s.secondaryText]}>
-                  {account ? account.user.name : 'Sign in'}
+                <Text style={s.accountInitials}>
+                  {account
+                    ? account.user.name
+                        .split(/\s+/)
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map(part => part[0])
+                        .join('')
+                        .toUpperCase()
+                    : 'Sign in'}
                 </Text>
               </Pressable>
             </View>
-          </>
-        )}
-        {page !== 'ECG' && (
-          <View style={s.status}>
-            <View style={[s.dot, connected && s.activeDot]} />
-            <Text style={s.muted}>{labels[state]}</Text>
-            {busy && <ActivityIndicator color={colors.accent} />}
-            {busy && (
-              <Text accessibilityLiveRegion="polite" style={s.caption}>
-                Working with your band...
-              </Text>
-            )}
-          </View>
-        )}
-        {page === 'Home' && (
-          <>
-            <View style={s.overviewHeading}>
-              <Text style={s.label}>
-                {new Date()
-                  .toLocaleDateString(undefined, {
-                    weekday: 'long',
-                    month: 'long',
-                    day: 'numeric',
-                  })
-                  .toUpperCase()}
-              </Text>
-              <Text style={s.title}>{'Your day.'}</Text>
-            </View>
-            <Text style={s.caption}>
-              {connected
-                ? `Pull down to refresh${
-                    updated ? ` · Updated ${updated}` : ''
-                  }`
-                : 'Connect your band to see your day.'}
-            </Text>
-          </>
-        )}
-        {!!error && (
-          <View accessibilityRole="alert" style={s.error}>
-            <Text style={s.errorText}>{error}</Text>
-            <Pressable accessibilityRole="button" onPress={() => setError('')}>
-              <Text style={s.errorText}>Dismiss</Text>
-            </Pressable>
-          </View>
-        )}
-        {disconnectNotice && (
-          <View style={s.card} accessibilityLiveRegion="polite">
-            <Text style={s.subtitle}>{disconnectNotice.message}</Text>
-            {disconnectNotice.manual && (
-              <Button
-                label="Open Bluetooth settings"
-                secondary
-                onPress={() =>
-                  band
-                    .openBluetoothSettings?.()
-                    .catch((failure: Error) => setError(failure.message))
-                }
-              />
-            )}
-          </View>
-        )}
-        {page === 'Home' && (
-          <BandStatusCard
-            colors={colors}
-            name={remembered ? bandLabel : 'Your band'}
-            connected={connected}
-            connection={labels[state] ?? state}
-            sync={syncStatus}
-            report={
-              reportedBandStatus?.address === remembered?.address
-                ? reportedBandStatus
-                : undefined
-            }
-            updated={updated}
-            measurement={
-              measuring
-                ? 'Measuring heart rate'
-                : advancedMeasurement || undefined
-            }
-            workout={
-              workoutSummary
-                ? `${workoutSummary.title} · ${
-                    workoutSummary.phase === 'paused' ? 'Paused' : 'Recording'
-                  }`
-                : undefined
-            }
-            action={
-              !connected && !account?.token
-                ? 'Sign in to connect'
-                : connected
-                ? 'Manage band'
-                : remembered
-                ? 'Manage saved band'
-                : 'Connect your band'
-            }
-            manage={() => {
-              if (!connected && !account?.token) setAccountOpen(true);
-              else setPage('Band');
-            }}
-          />
-        )}
-        {['Health', 'Heart rate', 'Sleep', 'Activity'].includes(page) && (
-          <View testID="health-sync-status" accessibilityLiveRegion="polite">
-            <Text style={s.caption}>{syncStatus.message}</Text>
-            <Text style={s.caption}>
-              {updated
-                ? `Last successful sync · ${updated}`
-                : 'No completed sync yet'}
-            </Text>
-          </View>
-        )}
-        {account?.token && (page === 'Home' || page === 'Health') && (
-          <WellnessCard
-            key={scoreScope ?? 'no-scores'}
-            colors={colors}
-            result={legacyWellness}
-            dashboard={dashboard}
-            cached={wellnessCached}
-            open={setPage}
-            openFeature={setPage}
-          />
-        )}
-        {account?.token && isWellnessPage(page) && (
-          <WellnessDetails
-            key={`${scoreScope}:${page}`}
-            page={page}
-            colors={colors}
-            result={legacyWellness}
-            dashboard={dashboard}
-            cached={wellnessCached}
-            error={wellnessError}
-            status={uploadStatus}
-            refresh={() => {
-              wellnessSync.current?.resume().catch(() => {});
-              refreshWellness().catch(() => {});
-            }}
-            confirmCalibration={() =>
-              Alert.alert(
-                'Record cuff calibration?',
-                'Only record this after completing the band’s calibration with an upper-arm cuff. This action records the date; it does not calibrate the band.',
-                [
-                  { text: 'Cancel', style: 'cancel' },
-                  {
-                    text: 'Record completed calibration',
-                    onPress: () => {
-                      const current = accountRef.current,
-                        deviceId = rememberedRef.current?.address;
-                      if (!current || !deviceId) return;
-                      confirmCuffCalibration(
-                        current.backendUrl,
-                        current.token,
-                        deviceId,
-                      )
-                        .then(() => refreshWellness())
-                        .catch(failure =>
-                          setWellnessError(
-                            failure instanceof Error
-                              ? failure.message
-                              : String(failure),
-                          ),
-                        );
-                    },
-                  },
-                ],
-              )
-            }
-          />
-        )}
-        {(measuring || advancedMeasurement) &&
-          !(page === 'ECG' && advancedMeasurement === 'ecg') && (
-            <View style={s.card}>
-              <Text style={s.subtitle}>
-                {advancedMeasurement
-                  ? 'A health measurement is in progress.'
-                  : 'Heart-rate measurement is in progress.'}
-              </Text>
-              <Button
-                label="Stop active measurement"
-                onPress={() => {
-                  if (advancedMeasurement)
-                    (
-                      (featureCancel.current
-                        ? featureCancel.current()
-                        : NativeModules.Band.cancelDeviceMeasurement()) as Promise<void>
-                    ).catch((e: Error) => setError(e.message));
-                  else toggleHeart();
-                }}
-              />
-            </View>
           )}
-        {page === 'Home' && (
-          <>
-            {(connected ||
-              !!healthCache?.activity ||
-              !!healthCache?.datasets.sleep?.length) && (
-              <>
-                <View style={s.row}>
-                  <Text style={s.sectionTitle}>Daily goals</Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Edit fitness goals"
-                    onPress={() => setPage('User details')}
-                    style={s.goalLink}
-                  >
-                    <Text style={s.accentSmall}>EDIT GOALS ↗</Text>
-                  </Pressable>
+          {page === 'Band' && (
+            <>
+              <View style={s.row}>
+                <View style={s.headerIdentity}>
+                  <Text style={s.brand}>
+                    weave<Text style={s.accent}>band.</Text>
+                  </Text>
+                  <Text style={s.bandNameHeader} numberOfLines={1}>
+                    {bandLabel}
+                  </Text>
                 </View>
-                <View style={s.goalRow} testID="goal-rings">
-                  <GoalRing
-                    title="Steps"
-                    onPress={() => setPage('Activity')}
-                    value={activity?.steps}
-                    target={goals?.steps}
-                    detail={
-                      goals?.steps
-                        ? `${
-                            activity?.steps.toLocaleString() ?? '—'
-                          } / ${goals.steps.toLocaleString()} steps`
-                        : 'Set your step target'
-                    }
-                    colors={colors}
-                  />
-                  <GoalRing
-                    title="Sleep"
-                    onPress={() => setPage('Sleep')}
-                    value={latestSleep?.totalMinutes}
-                    target={goals?.sleep}
-                    detail={
-                      goals?.sleep
-                        ? `${
-                            latestSleep
-                              ? formatDuration(latestSleep.totalMinutes)
-                              : '—'
-                          } / ${formatDuration(goals.sleep)}`
-                        : 'Set your sleep target'
-                    }
-                    colors={colors}
-                  />
-                </View>
-              </>
-            )}
-            {(connected || !!healthCache) && (
-              <View style={s.healthContent} testID="home-basics">
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="View activity details"
-                  onPress={() => setPage('Activity')}
-                  style={({ pressed }) => [s.card, pressed && s.dim]}
-                  testID="home-activity"
+                  accessibilityLabel="Account and cloud sync"
+                  onPress={() => setAccountOpen(true)}
+                  style={[s.secondary, s.accountPill]}
                 >
-                  <View style={s.row}>
-                    <Text style={s.cardTitle}>Activity</Text>
-                    <Text style={s.accentSmall}>View details ›</Text>
-                  </View>
-                  <View style={s.summaryRow}>
-                    <Metric
-                      index={2}
-                      title="STEPS"
-                      value={activity?.steps.toLocaleString() ?? '—'}
-                      unit={
-                        activityAt &&
-                        new Date(activityAt).toDateString() ===
-                          new Date().toDateString()
-                          ? 'today'
-                          : 'last saved'
-                      }
-                    />
-                    <Metric
-                      index={3}
-                      title="DISTANCE"
-                      value={activity?.distance.toFixed(2) ?? '—'}
-                      unit="kilometers"
-                    />
-                    <Metric
-                      index={4}
-                      title="ENERGY"
-                      value={activity?.calories.toFixed(0) ?? '—'}
-                      unit="kcal"
-                    />
-                  </View>
+                  <Text style={[s.buttonText, s.secondaryText]}>
+                    {account ? account.user.name : 'Sign in'}
+                  </Text>
                 </Pressable>
-                <HealthRestOverview
-                  colors={colors}
-                  bpm={bpm}
-                  pulseCaption={
-                    useRecordedHeart
-                      ? 'Recorded ' + recordedHeart.clock
-                      : 'Latest measurement'
-                  }
-                  pulseReadings={
-                    useRecordedHeart
-                      ? automaticHeart.points.map(point => point.bpm)
-                      : samples
-                  }
-                  sleep={latestSleep}
-                  openHeart={() => setPage('Heart rate')}
-                  openSleep={() => setPage('Sleep')}
-                />
               </View>
-            )}
-            {workoutSummary && (
-              <View style={[s.card, cardBackground(colors)]}>
-                <Text style={s.cardTitle}>
-                  {workoutSummary.title} ·{' '}
-                  {workoutSummary.phase === 'paused' ? 'Paused' : 'In progress'}
+            </>
+          )}
+          {!!error && (
+            <View accessibilityRole="alert" style={s.error}>
+              <Text style={s.errorText}>{error}</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setError('')}
+              >
+                <Text style={s.errorText}>Dismiss</Text>
+              </Pressable>
+            </View>
+          )}
+          {disconnectNotice?.manual && (
+            <View style={s.card} accessibilityLiveRegion="polite">
+              <Text style={s.subtitle}>{disconnectNotice.message}</Text>
+              {disconnectNotice.manual && (
+                <Button
+                  label="Open Bluetooth settings"
+                  secondary
+                  onPress={() =>
+                    band
+                      .openBluetoothSettings?.()
+                      .catch((failure: Error) => setError(failure.message))
+                  }
+                />
+              )}
+            </View>
+          )}
+          {account?.token && (page === 'Home' || page === 'Health') && (
+            <WellnessCard
+              compact={page === 'Home'}
+              key={scoreScope ?? 'no-scores'}
+              colors={colors}
+              result={legacyWellness}
+              dashboard={dashboard}
+              cached={wellnessCached}
+              open={setPage}
+              openFeature={setPage}
+            />
+          )}
+          {account?.token && isWellnessPage(page) && (
+            <WellnessDetails
+              key={`${scoreScope}:${page}`}
+              page={page}
+              colors={colors}
+              result={legacyWellness}
+              dashboard={dashboard}
+              cached={wellnessCached}
+              error={wellnessError}
+              status={uploadStatus}
+              refresh={() => {
+                wellnessSync.current?.resume().catch(() => {});
+                refreshWellness().catch(() => {});
+              }}
+              confirmCalibration={() =>
+                Alert.alert(
+                  'Record cuff calibration?',
+                  'Only record this after completing the band’s calibration with an upper-arm cuff. This action records the date; it does not calibrate the band.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                      text: 'Record completed calibration',
+                      onPress: () => {
+                        const current = accountRef.current,
+                          deviceId = rememberedRef.current?.address;
+                        if (!current || !deviceId) return;
+                        confirmCuffCalibration(
+                          current.backendUrl,
+                          current.token,
+                          deviceId,
+                        )
+                          .then(() => refreshWellness())
+                          .catch(failure =>
+                            setWellnessError(
+                              failure instanceof Error
+                                ? failure.message
+                                : String(failure),
+                            ),
+                          );
+                      },
+                    },
+                  ],
+                )
+              }
+            />
+          )}
+          {(measuring || advancedMeasurement) &&
+            !(page === 'ECG' && advancedMeasurement === 'ecg') && (
+              <View style={s.card}>
+                <Text style={s.subtitle}>
+                  {advancedMeasurement
+                    ? 'A health measurement is in progress.'
+                    : 'Heart-rate measurement is in progress.'}
                 </Text>
                 <Button
-                  label="Return to workout"
-                  onPress={() => setPage('Workouts')}
+                  label="Stop active measurement"
+                  onPress={() => {
+                    if (advancedMeasurement)
+                      (
+                        (featureCancel.current
+                          ? featureCancel.current()
+                          : NativeModules.Band.cancelDeviceMeasurement()) as Promise<void>
+                      ).catch((e: Error) => setError(e.message));
+                    else toggleHeart();
+                  }}
                 />
               </View>
             )}
-            {(connected || battery) && (
-              <BandBatteryTile
-                battery={battery}
-                name={bandLabel}
-                connected={connected}
-                colors={colors}
-              />
-            )}
-            <Text style={s.sectionTitle}>Browse</Text>
-            <Text style={s.caption}>Choose a section to open</Text>
-            <View style={s.navigationList}>
-              {(
-                [
-                  ['Health', 'Pulse, sleep, and health records.'],
-                  ['ECG', 'Electrical heart recording and signal preview.'],
-                  ['Workouts', 'Record an activity and review saved sessions.'],
-                  ['Reminders', 'Water, sedentary, and health reminders.'],
-                  ['Cycle', 'Menstrual cycle tracking and calendar.'],
-                  ['Settings', 'Monitoring, alerts, profile, and goals.'],
-                  [
-                    'Safety',
-                    'Band location, safety reports, and SOS contacts.',
-                  ],
-                ] as const
-              )
-                .filter(
-                  ([destination]) =>
-                    (destination !== 'Cycle' || !isMaleProfile) &&
-                    (destination !== 'ECG' ||
-                      (dashboard
-                        ? dashboard.deviceCapabilities.hasEcg
-                        : capabilities.ecg !== false)) &&
-                    (destination !== 'Safety' ||
-                      (connected &&
-                        (capabilities.safety === true ||
-                          capabilities.contacts === true ||
-                          capabilities.events === true))),
-                )
-                .map(([destination, description], index) => {
-                  const tone = tilePalette(destination, colors);
-                  return (
-                    <FitnessTile
-                      key={destination}
-                      kind={destination}
-                      colors={colors}
-                      index={index}
+          {page === 'Home' && (
+            <>
+              {(connected ||
+                !!healthCache?.activity ||
+                !!healthCache?.datasets.sleep?.length) && (
+                <>
+                  <View style={s.row}>
+                    <Text style={s.sectionTitle}>Daily goals</Text>
+                    <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`Open ${destination.toLowerCase()}`}
-                      onPress={() => setPage(destination)}
-                      style={[
-                        s.navigationCard,
-                        {
-                          width:
-                            (contentWidth - (navigationColumns - 1) * 10) /
-                            navigationColumns,
-                        },
-                      ]}
+                      accessibilityLabel="Edit fitness goals"
+                      onPress={() => setPage('User details')}
+                      style={s.goalLink}
                     >
-                      <View
+                      <Text style={s.accentSmall}>EDIT GOALS ↗</Text>
+                    </Pressable>
+                  </View>
+                  <View style={s.goalRow} testID="goal-rings">
+                    <GoalRing
+                      title="Steps"
+                      onPress={() => setPage('Activity')}
+                      value={activity?.steps}
+                      target={goals?.steps}
+                      detail={
+                        goals?.steps
+                          ? `${
+                              activity?.steps.toLocaleString() ?? '—'
+                            } / ${goals.steps.toLocaleString()} steps`
+                          : 'Set your step target'
+                      }
+                      colors={colors}
+                    />
+                    <GoalRing
+                      title="Sleep"
+                      onPress={() => setPage('Sleep')}
+                      value={latestSleep?.totalMinutes}
+                      target={goals?.sleep}
+                      detail={
+                        goals?.sleep
+                          ? `${
+                              latestSleep
+                                ? formatDuration(latestSleep.totalMinutes)
+                                : '—'
+                            } / ${formatDuration(goals.sleep)}`
+                          : 'Set your sleep target'
+                      }
+                      colors={colors}
+                    />
+                  </View>
+                </>
+              )}
+              {(connected || !!healthCache) && (
+                <View style={s.healthContent} testID="home-basics">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="View activity details"
+                    onPress={() => setPage('Activity')}
+                    style={({ pressed }) => [s.card, pressed && s.dim]}
+                    testID="home-activity"
+                  >
+                    <View style={s.row}>
+                      <Text style={s.cardTitle}>Activity</Text>
+                      <Text style={s.accentSmall}>›</Text>
+                    </View>
+                    <View style={s.summaryRow}>
+                      <Metric
+                        index={2}
+                        title="STEPS"
+                        value={activity?.steps.toLocaleString() ?? '—'}
+                        unit={
+                          activityAt &&
+                          new Date(activityAt).toDateString() ===
+                            new Date().toDateString()
+                            ? 'today'
+                            : 'last saved'
+                        }
+                      />
+                      <Metric
+                        index={3}
+                        title="DISTANCE"
+                        value={activity?.distance.toFixed(2) ?? '—'}
+                        unit="kilometers"
+                      />
+                      <Metric
+                        index={4}
+                        title="ENERGY"
+                        value={activity?.calories.toFixed(0) ?? '—'}
+                        unit="kcal"
+                      />
+                    </View>
+                  </Pressable>
+                  <HealthRestOverview
+                    colors={colors}
+                    bpm={bpm}
+                    pulseCaption={
+                      useRecordedHeart
+                        ? 'Recorded ' + recordedHeart.clock
+                        : 'Latest measurement'
+                    }
+                    pulseReadings={
+                      useRecordedHeart
+                        ? automaticHeart.points.map(point => point.bpm)
+                        : samples
+                    }
+                    sleep={latestSleep}
+                    openHeart={() => setPage('Heart rate')}
+                    openSleep={() => setPage('Sleep')}
+                  />
+                </View>
+              )}
+              {workoutSummary && (
+                <View style={[s.card, cardBackground(colors)]}>
+                  <Text style={s.cardTitle}>
+                    {workoutSummary.title} ·{' '}
+                    {workoutSummary.phase === 'paused'
+                      ? 'Paused'
+                      : 'In progress'}
+                  </Text>
+                  <Button
+                    label="Return to workout"
+                    onPress={() => setPage('Workouts')}
+                  />
+                </View>
+              )}
+              <Text style={s.sectionTitle}>Browse</Text>
+              <View style={s.navigationList}>
+                {(
+                  [
+                    ['Health', 'Pulse, sleep, and health records.'],
+                    ['ECG', 'Electrical heart recording and signal preview.'],
+                    [
+                      'Workouts',
+                      'Record an activity and review saved sessions.',
+                    ],
+                    ['Reminders', 'Water, sedentary, and health reminders.'],
+                    ['Cycle', 'Menstrual cycle tracking and calendar.'],
+                    ['Settings', 'Monitoring, alerts, profile, and goals.'],
+                    [
+                      'Safety',
+                      'Band location, safety reports, and SOS contacts.',
+                    ],
+                  ] as const
+                )
+                  .filter(
+                    ([destination]) =>
+                      (destination !== 'Cycle' || !isMaleProfile) &&
+                      (destination !== 'ECG' ||
+                        (dashboard
+                          ? dashboard.deviceCapabilities.hasEcg
+                          : capabilities.ecg !== false)) &&
+                      (destination !== 'Safety' ||
+                        (connected &&
+                          (capabilities.safety === true ||
+                            capabilities.contacts === true ||
+                            capabilities.events === true))),
+                  )
+                  .map(([destination, description], index) => {
+                    const tone = tilePalette(destination, colors);
+                    return (
+                      <FitnessTile
+                        key={destination}
+                        kind={destination}
+                        colors={colors}
+                        index={index}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open ${destination.toLowerCase()}`}
+                        accessibilityHint={description}
+                        onPress={() => setPage(destination)}
                         style={[
-                          s.tileIcon,
+                          s.navigationCard,
                           {
-                            backgroundColor: tone.glow,
-                            borderColor: tone.border,
+                            width:
+                              (contentWidth - (navigationColumns - 1) * 10) /
+                              navigationColumns,
                           },
                         ]}
                       >
-                        <TileIcon name={destination} color={tone.accent} />
-                      </View>
-                      <View style={s.navigationCopy}>
-                        <Text style={s.tileTitle}>{destination}</Text>
-                        <Text style={s.caption} numberOfLines={2}>
-                          {description}
-                        </Text>
-                      </View>
-                      <View style={s.openAction}>
-                        <Text style={s.accentSmall}>Open</Text>
-                        <Text style={s.markSmall}>›</Text>
-                      </View>
-                    </FitnessTile>
-                  );
-                })}
-            </View>
-            <View
-              style={[s.card, cardBackground(colors)]}
-              testID="home-insights"
-            >
-              <Text style={s.cardTitle}>Health insights</Text>
-              <Text style={s.caption}>
-                {
-                  'Guidance from your goals and synced readings · day labels are estimates'
-                }
-              </Text>
-              {insights.map(insight => (
-                <View key={insight.title} style={s.insight}>
-                  <Text style={s.insightTitle}>{insight.title}</Text>
-                  <Text style={s.subtitle}>{insight.detail}</Text>
-                </View>
-              ))}
-            </View>
-          </>
-        )}
-        {page === 'Band' && (
-          <>
-            <View style={s.card}>
-              <Text style={s.cardTitle}>Wear detection test</Text>
-              <Text style={s.subtitle}>
-                Check both bands for live removal and re-wear reports.
-              </Text>
-              <Button
-                label="Open wear detection test"
-                secondary
-                onPress={() => setWearTestOpen(true)}
-              />
-            </View>
-            {connected && <BandConnection colors={colors} />}
-            <View style={s.card}>
-              <View style={s.row}>
-                <Text style={s.label}>
-                  {connected ? 'YOUR BAND' : 'LET’S GET CONNECTED'}
-                </Text>
-                <Text style={s.accentSmall}>BLUETOOTH LE</Text>
+                        <View
+                          style={[
+                            s.tileIcon,
+                            {
+                              backgroundColor: tone.glow,
+                              borderColor: tone.border,
+                            },
+                          ]}
+                        >
+                          <TileIcon name={destination} color={tone.accent} />
+                        </View>
+                        <View style={s.navigationCopy}>
+                          <Text style={s.tileTitle}>{destination}</Text>
+                        </View>
+                        <View style={s.openAction}>
+                          <Text style={s.markSmall}>›</Text>
+                        </View>
+                      </FitnessTile>
+                    );
+                  })}
               </View>
-              <Text style={s.cardTitle}>
-                {connected ? bandLabel : 'Find your fitness band'}
-              </Text>
-              <Text style={s.subtitle}>
-                {connected
-                  ? 'Connected and authenticated over Bluetooth LE'
-                  : 'Keep your band charged and close to your phone.'}
-              </Text>
-              {connected ? (
-                <>
-                  <Text style={s.muted} testID="band-firmware-version">
-                    Firmware:{' '}
-                    {bandFirmware ||
-                      (healthCache?.address === remembered?.address
-                        ? healthCache?.capabilities?.firmware
-                        : undefined) ||
-                      'Reading from band…'}
+              <View
+                style={[s.card, cardBackground(colors)]}
+                testID="home-insights"
+              >
+                <Text style={s.cardTitle}>Health insights</Text>
+                <Text style={s.caption}>
+                  {
+                    'Guidance from your goals and synced readings · day labels are estimates'
+                  }
+                </Text>
+                {insights.map(insight => (
+                  <View key={insight.title} style={s.insight}>
+                    <Text style={s.insightTitle}>{insight.title}</Text>
+                    <Text style={s.subtitle}>{insight.detail}</Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          )}
+          {page === 'Band' && (
+            <>
+              <View style={s.card}>
+                <Text style={s.cardTitle}>Wear detection test</Text>
+                <Text style={s.subtitle}>
+                  Check both bands for live removal and re-wear reports.
+                </Text>
+                <Button
+                  label="Open wear detection test"
+                  secondary
+                  onPress={() => setWearTestOpen(true)}
+                />
+              </View>
+              {connected && <BandConnection colors={colors} />}
+              <View style={s.card}>
+                <View style={s.row}>
+                  <Text style={s.label}>
+                    {connected ? 'YOUR BAND' : 'LET’S GET CONNECTED'}
                   </Text>
-                  <Text style={s.caption}>
-                    Android pairing is separate from this connection. Your band
-                    can sync without appearing in the phone’s paired-device
-                    list.
-                  </Text>
-                  <BandBatteryTile
-                    battery={battery}
-                    name={bandLabel}
-                    connected={connected}
-                    colors={colors}
-                  />
-
-                  <Button
-                    label={
-                      disconnecting ? 'Releasing your band…' : 'Disconnect'
-                    }
-                    secondary
-                    disabled={disconnecting}
-                    onPress={async () => {
-                      session.current++;
-                      connectedRef.current = false;
-                      initialFlight.current = undefined;
-                      autoWanted.current = false;
-                      clearTimeout(retryTimer.current);
-                      syncController.current?.cancel(
-                        'Disconnecting your band…',
-                      );
-                      setDisconnecting(true);
-                      try {
-                        const result = await band.disconnect();
-                        await restoreRef.current();
-                        autoWanted.current = false;
-                        const manual = !!result && result.manualForgetRequired;
-                        setDisconnectNotice({
-                          manual,
-                          message: manual
-                            ? `The app has disconnected. Finish releasing ${bandLabel} in Android Bluetooth settings using Disconnect or Unpair.`
-                            : 'Disconnected from this band. You can search for another band without unpairing.',
-                        });
-                      } catch (failure) {
-                        setError(
-                          failure instanceof Error
-                            ? failure.message
-                            : String(failure),
-                        );
-                      } finally {
-                        setDisconnecting(false);
-                      }
-                    }}
-                  />
-                  {account?.token && remembered?.address && (
-                    <Button
-                      label="Unpair band"
-                      secondary
-                      disabled={disconnecting || cloudSyncing}
-                      onPress={() =>
-                        confirmUnpairBand(remembered.address, bandLabel)
-                      }
+                  <Text style={s.accentSmall}>BLUETOOTH LE</Text>
+                </View>
+                <Text style={s.cardTitle}>
+                  {connected ? bandLabel : 'Find your fitness band'}
+                </Text>
+                <Text style={s.subtitle}>
+                  {connected
+                    ? 'Connected and authenticated over Bluetooth LE'
+                    : 'Keep your band charged and close to your phone.'}
+                </Text>
+                {connected ? (
+                  <>
+                    <Text style={s.muted} testID="band-firmware-version">
+                      Firmware:{' '}
+                      {bandFirmware ||
+                        (healthCache?.address === remembered?.address
+                          ? healthCache?.capabilities?.firmware
+                          : undefined) ||
+                        'Reading from band…'}
+                    </Text>
+                    <Text style={s.caption}>
+                      Android pairing is separate from this connection. Your
+                      band can sync without appearing in the phone’s
+                      paired-device list.
+                    </Text>
+                    <BandBatteryTile
+                      battery={battery}
+                      name={bandLabel}
+                      connected={connected}
+                      colors={colors}
                     />
-                  )}
-                </>
-              ) : !account?.token ? (
-                <>
-                  <Text style={s.caption}>
-                    Sign in or create an account before connecting your band.
-                  </Text>
-                  <Button
-                    label="Sign in or create account"
-                    onPress={() => setAccountOpen(true)}
-                  />
-                </>
-              ) : (
-                <>
-                  {remembered && (
-                    <>
+
+                    <Button
+                      label={
+                        disconnecting ? 'Releasing your band…' : 'Disconnect'
+                      }
+                      secondary
+                      disabled={disconnecting}
+                      onPress={async () => {
+                        session.current++;
+                        connectedRef.current = false;
+                        initialFlight.current = undefined;
+                        autoWanted.current = false;
+                        clearTimeout(retryTimer.current);
+                        syncController.current?.cancel(
+                          'Disconnecting your band…',
+                        );
+                        setDisconnecting(true);
+                        try {
+                          const result = await band.disconnect();
+                          await restoreRef.current();
+                          autoWanted.current = false;
+                          const manual =
+                            !!result && result.manualForgetRequired;
+                          setDisconnectNotice({
+                            manual,
+                            message: manual
+                              ? `The app has disconnected. Finish releasing ${bandLabel} in Android Bluetooth settings using Disconnect or Unpair.`
+                              : 'Disconnected from this band. You can search for another band without unpairing.',
+                          });
+                        } catch (failure) {
+                          setError(
+                            failure instanceof Error
+                              ? failure.message
+                              : String(failure),
+                          );
+                        } finally {
+                          setDisconnecting(false);
+                        }
+                      }}
+                    />
+                    {account?.token && remembered?.address && (
                       <Button
-                        label="Reconnect saved band"
-                        disabled={busy}
-                        onPress={() => reconnectRef.current(true)}
+                        label="Unpair band"
+                        secondary
+                        disabled={disconnecting || cloudSyncing}
+                        onPress={() =>
+                          confirmUnpairBand(remembered.address, bandLabel)
+                        }
                       />
-                      {account?.token && (
+                    )}
+                  </>
+                ) : !account?.token ? (
+                  <>
+                    <Text style={s.caption}>
+                      Sign in or create an account before connecting your band.
+                    </Text>
+                    <Button
+                      label="Sign in or create account"
+                      onPress={() => setAccountOpen(true)}
+                    />
+                  </>
+                ) : (
+                  <>
+                    {remembered && (
+                      <>
                         <Button
-                          label="Unpair band"
+                          label="Reconnect saved band"
+                          disabled={busy}
+                          onPress={() => reconnectRef.current(true)}
+                        />
+                        {account?.token && (
+                          <Button
+                            label="Unpair band"
+                            secondary
+                            disabled={busy || cloudSyncing}
+                            onPress={() =>
+                              confirmUnpairBand(remembered.address, bandLabel)
+                            }
+                          />
+                        )}
+                      </>
+                    )}
+                    <Button
+                      label={
+                        useCustomPassword
+                          ? 'Use default connection'
+                          : 'Use a custom band code'
+                      }
+                      secondary
+                      disabled={busy}
+                      onPress={() => setUseCustomPassword(!useCustomPassword)}
+                    />
+                    {useCustomPassword && (
+                      <View style={s.row}>
+                        <Text style={s.muted}>Band password</Text>
+                        <TextInput
+                          accessibilityLabel="Four-digit band password"
+                          value={password}
+                          onChangeText={setPassword}
+                          editable={!busy}
+                          maxLength={4}
+                          keyboardType="number-pad"
+                          secureTextEntry
+                          style={s.input}
+                          selectionColor={colors.accent}
+                        />
+                      </View>
+                    )}
+                    <Button
+                      label={
+                        state === 'scanning'
+                          ? 'Searching for bands…'
+                          : 'Search for a band'
+                      }
+                      disabled={busy || state === 'scanning' || !band}
+                      onPress={scan}
+                    />
+                    <Text style={s.caption}>
+                      No code entry needed for the default connection.
+                      Disconnect your band from its other companion app and
+                      close that app first.
+                    </Text>
+
+                    {devices.map(device => (
+                      <Pressable
+                        key={device.address}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Connect to ${deviceLabel(device)}`}
+                        disabled={
+                          busy ||
+                          (useCustomPassword && !/^\d{4}$/.test(password))
+                        }
+                        onPress={() => connect(device)}
+                        style={s.device}
+                      >
+                        <View>
+                          <Text style={s.deviceName}>
+                            {deviceLabel(device)}
+                          </Text>
+                          <Text style={s.caption}>
+                            Band ending {device.address.slice(-5)}
+                          </Text>
+                        </View>
+                        <Text style={s.accentSmall}>Connect ↗</Text>
+                      </Pressable>
+                    ))}
+                    {!devices.length && (
+                      <Text style={s.caption}>
+                        {state === 'scanning'
+                          ? 'Looking for nearby fitness bands…'
+                          : 'Nearby bands will appear here after a search.'}
+                      </Text>
+                    )}
+                  </>
+                )}
+                {remembered &&
+                  account?.token &&
+                  band.nativeReconnectManaged && (
+                    <>
+                      <Text style={s.caption}>
+                        Background connection stays active for band alerts,
+                        workouts, and transfers. Idle use does not poll the
+                        band. Reconnection pauses after repeated failures to
+                        save battery.
+                      </Text>
+                      {band.companionPresenceSupported && (
+                        <Button
+                          label="Improve background reconnection"
                           secondary
-                          disabled={busy || cloudSyncing}
+                          disabled={busy}
                           onPress={() =>
-                            confirmUnpairBand(remembered.address, bandLabel)
+                            run(async () => {
+                              if (Number(Platform.Version) >= 33) {
+                                await PermissionsAndroid.request(
+                                  PermissionsAndroid.PERMISSIONS
+                                    .POST_NOTIFICATIONS,
+                                );
+                              }
+                              const enabled =
+                                await band.requestCompanionAssociation?.();
+                              if (enabled)
+                                Alert.alert(
+                                  'Background reconnection ready',
+                                  'Android can detect when your band returns nearby. Alerts or an active workout keep the connection running.',
+                                );
+                            })
                           }
                         />
                       )}
                     </>
                   )}
-                  <Button
-                    label={
-                      useCustomPassword
-                        ? 'Use default connection'
-                        : 'Use a custom band code'
-                    }
-                    secondary
-                    disabled={busy}
-                    onPress={() => setUseCustomPassword(!useCustomPassword)}
-                  />
-                  {useCustomPassword && (
-                    <View style={s.row}>
-                      <Text style={s.muted}>Band password</Text>
-                      <TextInput
-                        accessibilityLabel="Four-digit band password"
-                        value={password}
-                        onChangeText={setPassword}
-                        editable={!busy}
-                        maxLength={4}
-                        keyboardType="number-pad"
-                        secureTextEntry
-                        style={s.input}
-                        selectionColor={colors.accent}
-                      />
-                    </View>
-                  )}
-                  <Button
-                    label={
-                      state === 'scanning'
-                        ? 'Searching for bands…'
-                        : 'Search for a band'
-                    }
-                    disabled={busy || state === 'scanning' || !band}
-                    onPress={scan}
-                  />
-                  <Text style={s.caption}>
-                    No code entry needed for the default connection. Disconnect
-                    your band from its other companion app and close that app
-                    first.
-                  </Text>
-
-                  {devices.map(device => (
-                    <Pressable
-                      key={device.address}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Connect to ${deviceLabel(device)}`}
-                      disabled={
-                        busy || (useCustomPassword && !/^\d{4}$/.test(password))
-                      }
-                      onPress={() => connect(device)}
-                      style={s.device}
-                    >
-                      <View>
-                        <Text style={s.deviceName}>{deviceLabel(device)}</Text>
-                        <Text style={s.caption}>
-                          Band ending {device.address.slice(-5)}
-                        </Text>
-                      </View>
-                      <Text style={s.accentSmall}>Connect ↗</Text>
-                    </Pressable>
-                  ))}
-                  {!devices.length && (
-                    <Text style={s.caption}>
-                      {state === 'scanning'
-                        ? 'Looking for nearby fitness bands…'
-                        : 'Nearby bands will appear here after a search.'}
-                    </Text>
-                  )}
-                </>
-              )}
-              {remembered && account?.token && band.nativeReconnectManaged && (
-                <>
-                  <Text style={s.caption}>
-                    Background connection stays active for band alerts,
-                    workouts, and transfers. Idle use does not poll the band.
-                    Reconnection pauses after repeated failures to save battery.
-                  </Text>
-                  {band.companionPresenceSupported && (
-                    <Button
-                      label="Improve background reconnection"
-                      secondary
-                      disabled={busy}
-                      onPress={() =>
-                        run(async () => {
-                          if (Number(Platform.Version) >= 33) {
-                            await PermissionsAndroid.request(
-                              PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-                            );
-                          }
-                          const enabled =
-                            await band.requestCompanionAssociation?.();
-                          if (enabled)
-                            Alert.alert(
-                              'Background reconnection ready',
-                              'Android can detect when your band returns nearby. Alerts or an active workout keep the connection running.',
-                            );
-                        })
-                      }
-                    />
-                  )}
-                </>
-              )}
-            </View>
-          </>
-        )}
-        {page === 'Activity' && (
-          <ActivityDetails
-            activity={activity}
-            stepGoal={goals?.steps}
-            colors={colors}
-            editGoal={() => setPage('User details')}
-            workouts={() => setPage('Workouts')}
-          />
-        )}
-        {page === 'Sleep' && (
-          <SleepPresentation
-            report={sleep}
-            connected={connected}
-            colors={colors}
-            goalMinutes={goals?.sleep}
-            editGoal={() => setPage('User details')}
-          />
-        )}
-        {
-          <DeviceFeatures
-            sharedHistory={syncedRecords}
-            sharedSyncedAt={healthCache?.lastSuccessAt}
-            sharedCapabilities={healthCache?.capabilities}
-            connected={connected}
-            disabled={busy || measuring}
-            colors={colors}
-            run={run}
-            runQuiet={runQuiet}
-            onRefreshReady={registerRefresh}
-            onCancelReady={registerCancel}
-            onOpenEcg={() => setPage('ECG')}
-            page={isWellnessPage(page) ? 'Home' : page}
-            heartContent={
-              <View style={s.healthContent}>
-                <View style={s.row}>
-                  <Text style={s.label}>HEART RATE</Text>
-                  <Image
-                    source={require('./assets/icons/heart.png')}
-                    style={s.heart}
-                    resizeMode="contain"
-                    accessible={false}
-                  />
-                </View>
-                <View style={s.reading}>
-                  <FluidNumber style={s.big} value={bpm} />
-                  <Text style={s.unit}>bpm</Text>
-                  {measuring && <Text style={s.accentSmall}>● LIVE</Text>}
-                </View>
-                <HeartRateContext
-                  bpm={bpm}
-                  age={age}
-                  context={useRecordedHeart ? 'unknown' : heartContext}
-                  onChange={setHeartContext}
-                  colors={colors}
-                  selectable={connected && !useRecordedHeart}
-                />
-                <View style={s.chart}>
-                  {samples.length ? (
-                    samples.map((value, i) => (
-                      <View
-                        key={i}
-                        style={[
-                          s.bar,
-                          {
-                            height: Math.max(
-                              8,
-                              Math.min(64, (value / 180) * 64),
-                            ),
-                          },
-                        ]}
-                      />
-                    ))
-                  ) : (
-                    <Text style={s.caption}>Your pulse will appear here</Text>
-                  )}
-                </View>
-                <Text style={s.subtitle}>
-                  {connected ? sensor : 'Connect your band to take a reading.'}
-                </Text>
-                <Button
-                  label={measuring ? 'Stop measurement' : 'Measure heart rate'}
-                  disabled={!connected || busy || !!workoutSummary}
-                  onPress={toggleHeart}
-                  secondary
-                />
-                <Text style={s.caption}>
-                  Wear snugly and keep still. Stops after 60 seconds.
-                </Text>
               </View>
-            }
-            heartHistoryContent={
-              <HeartHistoryCard
-                embedded
-                onScrubStateChange={setScrubbingHeart}
-                data={automaticHeart}
-                connected={connected}
-                colors={colors}
-                settings={() => setPage('Heart monitoring')}
-              />
-            }
-            sleepContent={
-              <SleepPreview
-                report={sleep}
-                connected={connected}
-                colors={colors}
-                open={() => setPage('Sleep')}
-              />
-            }
-            onReadingsChange={setAdvancedReadings}
-            onCapabilitiesChange={setCapabilities}
-            onMeasuringChange={setAdvancedMeasurement}
-            onGoalsSaved={setGoals}
-            accountProfile={account?.user.profile}
-            cloudAccount={
-              account?.token
-                ? { backendUrl: account.backendUrl, token: account.token }
-                : undefined
-            }
-            onOpenPage={setPage}
-            onProfileSaved={async (profile: UserProfile) => {
-              const current = accountRef.current;
-              if (!current?.token) return;
-              const next: AccountState = {
-                ...current,
-                user: { ...current.user, profile },
-              };
-              setAccount(next);
-              saveAccountState(next).catch(() => {});
-              await updateAccountProfile(
-                current.backendUrl,
-                current.token,
-                profile,
-              );
-            }}
-            currentBandName={bandLabel}
-            syncedBands={syncedBands}
-            connectedAddress={connected ? remembered?.address : undefined}
-            onOpenDevices={() => setAccountOpen(true)}
-            onBandNameSaved={name => {
-              const current = rememberedRef.current;
-              if (!current) return;
-              const next = {
-                ...current,
-                name,
-                settings: { ...current.settings, bandName: name },
-              };
-              rememberedRef.current = next;
-              setRemembered(next);
-            }}
-            callAlerts={callAlerts}
-            onCallAlertsChange={async enabled => {
-              if (enabled) {
-                if (Number(Platform.Version) >= 33) {
-                  await PermissionsAndroid.request(
-                    PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-                  );
-                }
-                const permission =
-                  PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
-                if (permission) {
-                  const granted = await PermissionsAndroid.request(permission);
-                  if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-                    throw new Error(
-                      'Allow Phone permission in Android Settings for call alerts.',
+            </>
+          )}
+          {page === 'Activity' && (
+            <ActivityDetails
+              activity={activity}
+              stepGoal={goals?.steps}
+              colors={colors}
+              editGoal={() => setPage('User details')}
+              workouts={() => setPage('Workouts')}
+            />
+          )}
+          {page === 'Sleep' && (
+            <SleepPresentation
+              report={sleep}
+              connected={connected}
+              colors={colors}
+              goalMinutes={goals?.sleep}
+              editGoal={() => setPage('User details')}
+            />
+          )}
+          {
+            <DeviceFeatures
+              sharedHistory={syncedRecords}
+              sharedSyncedAt={healthCache?.lastSuccessAt}
+              sharedCapabilities={healthCache?.capabilities}
+              connected={connected}
+              disabled={busy || measuring}
+              colors={colors}
+              run={run}
+              runQuiet={runQuiet}
+              onRefreshReady={registerRefresh}
+              onCancelReady={registerCancel}
+              onOpenEcg={() => setPage('ECG')}
+              page={isWellnessPage(page) ? 'Home' : page}
+              heartContent={
+                <View style={s.healthContent}>
+                  <View style={s.row}>
+                    <Text style={s.label}>HEART RATE</Text>
+                    <Image
+                      source={require('./assets/icons/heart.png')}
+                      style={s.heart}
+                      resizeMode="contain"
+                      accessible={false}
+                    />
+                  </View>
+                  <View style={s.reading}>
+                    <FluidNumber style={s.big} value={bpm} />
+                    <Text style={s.unit}>bpm</Text>
+                    {measuring && <Text style={s.accentSmall}>● LIVE</Text>}
+                  </View>
+                  <HeartRateContext
+                    bpm={bpm}
+                    age={age}
+                    context={useRecordedHeart ? 'unknown' : heartContext}
+                    onChange={setHeartContext}
+                    colors={colors}
+                    selectable={connected && !useRecordedHeart}
+                  />
+                  <View style={s.chart}>
+                    {samples.length ? (
+                      samples.map((value, i) => (
+                        <View
+                          key={i}
+                          style={[
+                            s.bar,
+                            {
+                              height: Math.max(
+                                8,
+                                Math.min(64, (value / 180) * 64),
+                              ),
+                            },
+                          ]}
+                        />
+                      ))
+                    ) : (
+                      <Text style={s.caption}>Your pulse will appear here</Text>
+                    )}
+                  </View>
+                  <Text style={s.subtitle}>
+                    {connected
+                      ? sensor
+                      : 'Connect your band to take a reading.'}
+                  </Text>
+                  <Button
+                    label={
+                      measuring ? 'Stop measurement' : 'Measure heart rate'
+                    }
+                    disabled={!connected || busy || !!workoutSummary}
+                    onPress={toggleHeart}
+                    secondary
+                  />
+                  <Text style={s.caption}>
+                    Wear snugly and keep still. Stops after 60 seconds.
+                  </Text>
+                </View>
+              }
+              heartHistoryContent={
+                <HeartHistoryCard
+                  embedded
+                  onScrubStateChange={setScrubbingHeart}
+                  data={automaticHeart}
+                  connected={connected}
+                  colors={colors}
+                  settings={() => setPage('Heart monitoring')}
+                />
+              }
+              sleepContent={
+                <SleepPreview
+                  report={sleep}
+                  connected={connected}
+                  colors={colors}
+                  open={() => setPage('Sleep')}
+                />
+              }
+              onReadingsChange={setAdvancedReadings}
+              onCapabilitiesChange={setCapabilities}
+              onMeasuringChange={setAdvancedMeasurement}
+              onGoalsSaved={setGoals}
+              accountProfile={account?.user.profile}
+              cloudAccount={
+                account?.token
+                  ? { backendUrl: account.backendUrl, token: account.token }
+                  : undefined
+              }
+              onOpenPage={setPage}
+              onProfileSaved={async (profile: UserProfile) => {
+                const current = accountRef.current;
+                if (!current?.token) return;
+                const next: AccountState = {
+                  ...current,
+                  user: { ...current.user, profile },
+                };
+                setAccount(next);
+                saveAccountState(next).catch(() => {});
+                await updateAccountProfile(
+                  current.backendUrl,
+                  current.token,
+                  profile,
+                );
+              }}
+              currentBandName={bandLabel}
+              syncedBands={syncedBands}
+              connectedAddress={connected ? remembered?.address : undefined}
+              onOpenDevices={() => setAccountOpen(true)}
+              onBandNameSaved={name => {
+                const current = rememberedRef.current;
+                if (!current) return;
+                const next = {
+                  ...current,
+                  name,
+                  settings: { ...current.settings, bandName: name },
+                };
+                rememberedRef.current = next;
+                setRemembered(next);
+              }}
+              callAlerts={callAlerts}
+              onCallAlertsChange={async enabled => {
+                if (enabled) {
+                  if (Number(Platform.Version) >= 33) {
+                    await PermissionsAndroid.request(
+                      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
                     );
                   }
+                  const permission =
+                    PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE;
+                  if (permission) {
+                    const granted = await PermissionsAndroid.request(
+                      permission,
+                    );
+                    if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+                      throw new Error(
+                        'Allow Phone permission in Android Settings for call alerts.',
+                      );
+                    }
+                  }
                 }
-              }
-              await band.setCallAlertsEnabled?.(enabled);
-              setCallAlerts(enabled);
+                await band.setCallAlertsEnabled?.(enabled);
+                setCallAlerts(enabled);
+              }}
+              savedSettings={savedConfiguration}
+              settingsKey={remembered?.address}
+              onSettingsChanged={settingsChanged}
+              onAutomaticHeartChange={setAutomaticHeart}
+              onWorkoutChange={setWorkoutSummary}
+              onWorkoutScreenChange={restoreWorkoutScroll}
+              onWorkoutBackChange={registerWorkoutBack}
+            />
+          }
+          <AccountModal
+            visible={accountOpen}
+            colors={colors}
+            account={account}
+            connectedAddress={connected ? remembered?.address : undefined}
+            configuredBand={{ address: remembered?.address, name: bandLabel }}
+            activeDataBandAddress={activeDataBand ?? remembered?.address}
+            syncedBands={syncedBands}
+            syncing={cloudSyncing}
+            syncError={cloudError}
+            lastSyncedAt={cloudSyncedAt}
+            onClose={() => setAccountOpen(false)}
+            onAuthenticated={next => {
+              blockedSyncAddressesRef.current.clear();
+              setAccount(next);
+              setCloudError('');
+              setError('');
+              saveAccountState(next).catch(() => {});
             }}
-            savedSettings={savedConfiguration}
-            settingsKey={remembered?.address}
-            onSettingsChanged={settingsChanged}
-            onAutomaticHeartChange={setAutomaticHeart}
-            onWorkoutChange={setWorkoutSummary}
-            onWorkoutScreenChange={restoreWorkoutScroll}
-            onWorkoutBackChange={registerWorkoutBack}
-          />
-        }
-        <AccountModal
-          visible={accountOpen}
-          colors={colors}
-          account={account}
-          connectedAddress={connected ? remembered?.address : undefined}
-          configuredBand={{ address: remembered?.address, name: bandLabel }}
-          activeDataBandAddress={activeDataBand ?? remembered?.address}
-          syncedBands={syncedBands}
-          syncing={cloudSyncing}
-          syncError={cloudError}
-          lastSyncedAt={cloudSyncedAt}
-          onClose={() => setAccountOpen(false)}
-          onAuthenticated={next => {
-            blockedSyncAddressesRef.current.clear();
-            setAccount(next);
-            setCloudError('');
-            setError('');
-            saveAccountState(next).catch(() => {});
-          }}
-          onSignOut={() => {
-            setAccount(undefined);
-            setSyncedBands([]);
-            setCloudError('');
-            saveAccountState(undefined).catch(() => {});
-          }}
-          onSyncNow={() => {
-            if (account && remembered?.address) {
+            onSignOut={() => {
+              setAccount(undefined);
+              setSyncedBands([]);
+              setCloudError('');
+              saveAccountState(undefined).catch(() => {});
+            }}
+            onSyncNow={() => {
+              if (account && remembered?.address) {
+                setCloudSyncing(true);
+                setCloudError('');
+                syncBandData(
+                  account.backendUrl,
+                  account.token,
+                  remembered.address,
+                  {
+                    bandName: bandLabel,
+                    activity: liveActivity ?? null,
+                    battery: (liveBattery as unknown as DeviceRecord) ?? null,
+                    heartPoints: automaticHeart.points,
+                    sleepRecords: liveSleep?.records ?? [],
+                    readings: advancedReadings,
+                    settings: savedConfiguration as unknown as DeviceRecord,
+                  },
+                )
+                  .then(res => {
+                    setCloudSyncedAt(
+                      res.lastSyncedAt ?? new Date().toISOString(),
+                    );
+                    return listSyncedBands(account.backendUrl, account.token);
+                  })
+                  .then(bands => {
+                    if (mounted.current) setSyncedBands(bands);
+                  })
+                  .catch(err => {
+                    if (err instanceof ApiError && err.status === 409) {
+                      handleBandConflict(remembered.address, err.message);
+                      return;
+                    }
+                    if (mounted.current)
+                      setCloudError(
+                        err instanceof Error ? err.message : String(err),
+                      );
+                  })
+                  .finally(() => {
+                    if (mounted.current) setCloudSyncing(false);
+                  });
+              }
+            }}
+            onViewBandData={bandAddress => {
+              if (!account) return;
               setCloudSyncing(true);
               setCloudError('');
-              syncBandData(
+              fetchBandData(account.backendUrl, account.token, bandAddress)
+                .then((payload: SyncedBandPayload) => {
+                  if (!mounted.current) return;
+                  setActiveDataBand(payload.bandAddress);
+                  if (payload.activity) setActivity(payload.activity);
+                  if (Array.isArray(payload.sleepRecords)) {
+                    setSleep({
+                      records: sortSleepRecords(payload.sleepRecords),
+                      days: 3,
+                      truncated: false,
+                    });
+                  }
+                  if (payload.readings) setAdvancedReadings(payload.readings);
+                  setAccountOpen(false);
+                })
+                .catch(err => {
+                  if (err instanceof ApiError && err.status === 409) {
+                    handleBandConflict(remembered?.address ?? '', err.message);
+                    return;
+                  }
+                  if (mounted.current)
+                    setCloudError(
+                      err instanceof Error ? err.message : String(err),
+                    );
+                })
+                .finally(() => {
+                  if (mounted.current) setCloudSyncing(false);
+                });
+            }}
+            onAdoptBandData={sourceBandAddress => {
+              if (!account || !remembered?.address) return;
+              setCloudSyncing(true);
+              setCloudError('');
+              adoptBandData(
                 account.backendUrl,
                 account.token,
+                sourceBandAddress,
                 remembered.address,
-                {
-                  bandName: bandLabel,
-                  activity: liveActivity ?? null,
-                  battery: (liveBattery as unknown as DeviceRecord) ?? null,
-                  heartPoints: automaticHeart.points,
-                  sleepRecords: liveSleep?.records ?? [],
-                  readings: advancedReadings,
-                  settings: savedConfiguration as unknown as DeviceRecord,
-                },
+                bandLabel,
               )
-                .then(res => {
-                  setCloudSyncedAt(
-                    res.lastSyncedAt ?? new Date().toISOString(),
-                  );
+                .then((payload: SyncedBandPayload) => {
+                  if (!mounted.current) return;
+                  setActiveDataBand(payload.bandAddress);
+                  if (payload.activity) setActivity(payload.activity);
+                  if (Array.isArray(payload.sleepRecords)) {
+                    setSleep({
+                      records: sortSleepRecords(payload.sleepRecords),
+                      days: 3,
+                      truncated: false,
+                    });
+                  }
+                  if (payload.readings) setAdvancedReadings(payload.readings);
                   return listSyncedBands(account.backendUrl, account.token);
                 })
                 .then(bands => {
-                  if (mounted.current) setSyncedBands(bands);
+                  if (mounted.current && bands) setSyncedBands(bands);
+                  setAccountOpen(false);
                 })
                 .catch(err => {
                   if (err instanceof ApiError && err.status === 409) {
@@ -2530,101 +2574,70 @@ function Dashboard() {
                 .finally(() => {
                   if (mounted.current) setCloudSyncing(false);
                 });
-            }
-          }}
-          onViewBandData={bandAddress => {
-            if (!account) return;
-            setCloudSyncing(true);
-            setCloudError('');
-            fetchBandData(account.backendUrl, account.token, bandAddress)
-              .then((payload: SyncedBandPayload) => {
-                if (!mounted.current) return;
-                setActiveDataBand(payload.bandAddress);
-                if (payload.activity) setActivity(payload.activity);
-                if (Array.isArray(payload.sleepRecords)) {
-                  setSleep({
-                    records: sortSleepRecords(payload.sleepRecords),
-                    days: 3,
-                    truncated: false,
-                  });
-                }
-                if (payload.readings) setAdvancedReadings(payload.readings);
-                setAccountOpen(false);
-              })
-              .catch(err => {
-                if (err instanceof ApiError && err.status === 409) {
-                  handleBandConflict(remembered?.address ?? '', err.message);
-                  return;
-                }
-                if (mounted.current)
-                  setCloudError(
-                    err instanceof Error ? err.message : String(err),
-                  );
-              })
-              .finally(() => {
-                if (mounted.current) setCloudSyncing(false);
-              });
-          }}
-          onAdoptBandData={sourceBandAddress => {
-            if (!account || !remembered?.address) return;
-            setCloudSyncing(true);
-            setCloudError('');
-            adoptBandData(
-              account.backendUrl,
-              account.token,
-              sourceBandAddress,
-              remembered.address,
-              bandLabel,
-            )
-              .then((payload: SyncedBandPayload) => {
-                if (!mounted.current) return;
-                setActiveDataBand(payload.bandAddress);
-                if (payload.activity) setActivity(payload.activity);
-                if (Array.isArray(payload.sleepRecords)) {
-                  setSleep({
-                    records: sortSleepRecords(payload.sleepRecords),
-                    days: 3,
-                    truncated: false,
-                  });
-                }
-                if (payload.readings) setAdvancedReadings(payload.readings);
-                return listSyncedBands(account.backendUrl, account.token);
-              })
-              .then(bands => {
-                if (mounted.current && bands) setSyncedBands(bands);
-                setAccountOpen(false);
-              })
-              .catch(err => {
-                if (err instanceof ApiError && err.status === 409) {
-                  handleBandConflict(remembered.address, err.message);
-                  return;
-                }
-                if (mounted.current)
-                  setCloudError(
-                    err instanceof Error ? err.message : String(err),
-                  );
-              })
-              .finally(() => {
-                if (mounted.current) setCloudSyncing(false);
-              });
-          }}
-          onUnpairBand={(bandAddress, _bandName, purge) => {
-            performUnpairBand(bandAddress, purge);
-          }}
-        />
-        {page !== 'ECG' && (
-          <Text style={s.disclaimer}>
-            Band readings are for general wellness. This app does not provide
-            medical measurements or advice.
-          </Text>
-        )}
-      </ScrollView>
-      {wearTestOpen && (
-        <WearDetectionTest
+            }}
+            onUnpairBand={(bandAddress, _bandName, purge) => {
+              performUnpairBand(bandAddress, purge);
+            }}
+          />
+          {page === 'Settings' && (
+            <Text style={s.disclaimer}>
+              Band readings are for general wellness. This app does not provide
+              medical measurements or advice.
+            </Text>
+          )}
+        </ScrollView>
+        <BandStatusCard
+          key={remembered?.address ?? 'no-band'}
+          battery={battery}
+          left={pagePadding}
+          refresh={pullRefresh}
+          canRefresh={
+            !busy && !measuring && !advancedMeasurement && !workoutSummary
+          }
           colors={colors}
-          onClose={() => setWearTestOpen(false)}
+          name={remembered ? bandLabel : 'Your band'}
+          connected={connected}
+          connection={labels[state] ?? state}
+          sync={syncStatus}
+          report={
+            reportedBandStatus?.address === remembered?.address
+              ? reportedBandStatus
+              : undefined
+          }
+          updated={updated}
+          measurement={
+            measuring
+              ? 'Measuring heart rate'
+              : advancedMeasurement || undefined
+          }
+          workout={
+            workoutSummary
+              ? `${workoutSummary.title} · ${
+                  workoutSummary.phase === 'paused' ? 'Paused' : 'Recording'
+                }`
+              : undefined
+          }
+          action={
+            !connected && !account?.token
+              ? 'Sign in to connect'
+              : connected
+              ? 'Manage band'
+              : remembered
+              ? 'Manage saved band'
+              : 'Connect your band'
+          }
+          manage={() => {
+            if (!connected && !account?.token) setAccountOpen(true);
+            else setPage('Band');
+          }}
         />
-      )}
+        {wearTestOpen && (
+          <WearDetectionTest
+            colors={colors}
+            onClose={() => setWearTestOpen(false)}
+          />
+        )}
+      </View>
     </SafeAreaView>
   );
 }
@@ -2696,12 +2709,42 @@ export default function App() {
 }
 const createStyles = (c: Palette) =>
   StyleSheet.create({
+    frame: { flex: 1 },
+    homeHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      minHeight: 72,
+      paddingLeft: 88,
+      gap: 12,
+      marginBottom: 8,
+    },
+    homeIdentity: { flex: 1, gap: 4 },
+    homeTitle: {
+      color: c.text,
+      fontSize: 28,
+      fontWeight: '600',
+      letterSpacing: -0.8,
+    },
+    accountAvatar: {
+      minWidth: 46,
+      minHeight: 46,
+      paddingHorizontal: 12,
+      borderRadius: 24,
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    accountInitials: { color: c.text, fontSize: 12, fontWeight: '600' },
     pageHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 0,
-      paddingHorizontal: 16,
-      paddingVertical: 12,
+      paddingLeft: 104,
+      paddingRight: 16,
+      minHeight: 92,
+      paddingVertical: 20,
       borderBottomWidth: 1,
       borderBottomColor: c.divider,
     },
@@ -2710,17 +2753,19 @@ const createStyles = (c: Palette) =>
       justifyContent: 'center',
       paddingVertical: 10,
       paddingHorizontal: 0,
-      width: 80,
+      width: 40,
+      alignItems: 'center',
     },
     pageTitle: {
       flex: 1,
-      textAlign: 'center',
+      textAlign: 'left',
+      marginLeft: 8,
       color: c.text,
       fontSize: 17,
       fontWeight: '600',
     },
-    headerSpacer: { width: 80 },
-    backText: { color: c.accent, fontSize: 15, fontWeight: '600' },
+    headerSpacer: { width: 0 },
+    backText: { color: c.accent, fontSize: 32, fontWeight: '400' },
     insight: {
       gap: 5,
       paddingTop: 14,

@@ -129,6 +129,7 @@ export default function WellnessCard({
   open,
   openFeature,
   cached = false,
+  compact = false,
 }: {
   result?: WellnessResponse;
   dashboard?: DashboardResponse;
@@ -136,6 +137,7 @@ export default function WellnessCard({
   open: (page: WellnessPage) => void;
   openFeature?: (page: 'ECG' | 'Workouts') => void;
   cached?: boolean;
+  compact?: boolean;
 }) {
   const [width, setWidth] = useState(0);
   const { fontScale } = useWindowDimensions();
@@ -166,16 +168,20 @@ export default function WellnessCard({
 
     return (
       <View style={s.section} testID="whoop-dashboard">
-        <Text
-          accessibilityRole="header"
-          style={[s.heading, { color: colors.text }]}
-        >
-          Daily performance
-        </Text>
-        <Text style={[s.status, s.cacheCaption, { color: colors.caption }]}>
-          {cached ? 'Saved summary' : 'Synced summary'} · Recovery, Strain &
-          Sleep Coach
-        </Text>
+        {!compact && (
+          <Text
+            accessibilityRole="header"
+            style={[s.heading, { color: colors.text }]}
+          >
+            Daily performance
+          </Text>
+        )}
+        {!compact && (
+          <Text style={[s.status, s.cacheCaption, { color: colors.caption }]}>
+            {cached ? 'Saved summary' : 'Synced summary'} · Recovery, Strain &
+            Sleep Coach
+          </Text>
+        )}
         {dashboard.recovery.illnessAlert && (
           <View
             testID="illness-alert-banner"
@@ -327,13 +333,15 @@ export default function WellnessCard({
                 ? 'ECG'
                 : 'Skin Temperature'}
             </Text>
-            <Text style={[s.capBody, { color: colors.caption }]}>
-              {hasEcg && hasTemp
-                ? 'On-demand single-lead ECG and overnight skin temperature monitoring active.'
-                : hasEcg
-                ? 'On-demand single-lead ECG capture supported.'
-                : 'Overnight skin temperature monitoring active.'}
-            </Text>
+            {!compact && (
+              <Text style={[s.capBody, { color: colors.caption }]}>
+                {hasEcg && hasTemp
+                  ? 'On-demand single-lead ECG and overnight skin temperature monitoring active.'
+                  : hasEcg
+                  ? 'On-demand single-lead ECG capture supported.'
+                  : 'Overnight skin temperature monitoring active.'}
+              </Text>
+            )}
           </Pressable>
         )}
 
@@ -350,10 +358,12 @@ export default function WellnessCard({
             <Text style={[s.capTitle, { color: colors.text }]}>
               GPS Workout Routes
             </Text>
-            <Text style={[s.capBody, { color: colors.caption }]}>
-              Onboard sport GPS tracking ready — open Workouts to review synced
-              routes.
-            </Text>
+            {!compact && (
+              <Text style={[s.capBody, { color: colors.caption }]}>
+                Onboard sport GPS tracking ready — open Workouts to review
+                synced routes.
+              </Text>
+            )}
           </Pressable>
         )}
       </View>
@@ -362,13 +372,15 @@ export default function WellnessCard({
 
   return (
     <View style={s.section}>
-      <Text
-        accessibilityRole="header"
-        style={[s.heading, { color: colors.text }]}
-      >
-        Daily scores
-      </Text>
-      {result?.day && (
+      {!compact && (
+        <Text
+          accessibilityRole="header"
+          style={[s.heading, { color: colors.text }]}
+        >
+          Daily scores
+        </Text>
+      )}
+      {!compact && result?.day && (
         <Text style={[s.status, s.cacheCaption, { color: colors.caption }]}>
           {cached ? 'Saved scores' : 'Updated scores'} · {result.day}
         </Text>
