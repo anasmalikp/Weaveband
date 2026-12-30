@@ -1,0 +1,245 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand
+
+jest-haste-map: Haste module naming collision: WeaveBand
+  The following files share their name; please adjust your hasteImpl:
+    * <rootDir>\package.json
+    * <rootDir>\.tooling\wellness-baseline\package.json
+
+PASS __tests__/App.test.tsx (7.823 s)
+PASS __tests__/DeviceFeatures.test.tsx
+PASS __tests__/useWorkouts.test.tsx
+PASS __tests__/valdusSync.test.tsx
+PASS __tests__/workouts.test.ts
+PASS __tests__/BandStatusCard.test.tsx
+PASS __tests__/healthSync.test.ts
+PASS __tests__/useEcg.test.tsx
+PASS __tests__/WorkoutPicker.test.tsx
+FAIL __tests__/HeartHistoryCard.test.tsx
+  ● keeps individual pulse records collapsed until requested
+
+    TypeError: Cannot read properties of undefined (reading 'props')
+
+      34 |
+      35 |   expect(hasPreviousTime()).toBe(false);
+    > 36 |   expect(toggle().props.accessibilityState.expanded).toBe(false);
+         |                  ^
+      37 |   await act(async () => toggle().props.onPress());
+      38 |   expect(hasPreviousTime()).toBe(true);
+      39 |   expect(toggle().props.accessibilityState.expanded).toBe(true);
+
+      at Object.<anonymous> (__tests__/HeartHistoryCard.test.tsx:36:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● tapping and dragging selects recorded bpm and time, and releases the page scroll lock
+
+    No instances found with props: {"testID":"recorded-heart-chart"}
+
+      64 |   });
+      65 |   const chart = () =>
+    > 66 |     screen.root.findByProps({ testID: 'recorded-heart-chart' });
+         |                 ^
+      67 |   const value = () => chart().props.accessibilityValue.text;
+      68 |   const event = (x: number, time = 1) => ({
+      69 |     nativeEvent: { locationX: x, pageX: x, pageY: 20 },
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at findByProps (__tests__/HeartHistoryCard.test.tsx:66:17)
+      at chart (__tests__/HeartHistoryCard.test.tsx:91:5)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12
+      at Object.<anonymous>.process.env.NODE_ENV.exports.act (node_modules/react/cjs/react.development.js:890:22)
+      at Object.<anonymous> (__tests__/HeartHistoryCard.test.tsx:90:12)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+PASS __tests__/insights.test.ts
+PASS __tests__/wellnessCache.test.ts
+PASS __tests__/AutomaticHeart.test.tsx
+PASS __tests__/WorkoutActivityPanel.test.tsx
+PASS __tests__/UiGraphics.test.tsx
+FAIL __tests__/sleep.test.ts
+  ● weekly totals combine sessions on a date and preserve missing days
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 480
+    Received: undefined
+
+      76 |   );
+      77 |   expect(buckets).toHaveLength(7);
+    > 78 |   expect(buckets.at(-1)?.minutes).toBe(480);
+         |                                   ^
+      79 |   expect(buckets.at(-2)?.minutes).toBeUndefined();
+      80 |   expect(buckets.at(-3)?.minutes).toBe(400);
+      81 | });
+
+      at Object.toBe (__tests__/sleep.test.ts:78:35)
+
+  ● six-month averages divide by recorded dates, including naps, across a year boundary
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: "2025-08-01"
+    Received: "2026-12-24"
+
+      90 |     '6M',
+      91 |   );
+    > 92 |   expect(buckets[0].key).toBe('2025-08-01');
+         |                          ^
+      93 |   expect(buckets.at(-1)?.minutes).toBe(440);
+      94 |   expect(buckets.at(-1)?.days).toBe(2);
+      95 |   expect(buckets[0].minutes).toBeUndefined();
+
+      at Object.toBe (__tests__/sleep.test.ts:92:26)
+
+PASS __tests__/EcgScreen.test.tsx
+PASS __tests__/StepValidation.test.tsx
+PASS __tests__/FluidMotion.test.tsx
+PASS __tests__/health.test.ts
+PASS __tests__/liveActivity.test.ts
+PASS __tests__/wellnessProtocol.test.ts
+PASS __tests__/stepValidationData.test.ts
+PASS __tests__/wellnessSync.test.ts
+PASS __tests__/connectionAttempt.test.ts
+PASS __tests__/veepooRawDebug.test.tsx
+FAIL __tests__/SleepPresentation.test.tsx
+  ● switches between real stage data and period history without showing a fabricated timeline
+
+    expect(received).toBeGreaterThan(expected)
+
+    Expected: > 0
+    Received:   0
+
+      36 |   expect(
+      37 |     screen.root.findAllByProps({ testID: 'sleep-stage-deep' }).length,
+    > 38 |   ).toBeGreaterThan(0);
+         |     ^
+      39 |   expect(
+      40 |     screen.root.findAllByProps({ testID: 'sleep-stage-rem' }).length,
+      41 |   ).toBeGreaterThan(0);
+
+      at Object.toBeGreaterThan (__tests__/SleepPresentation.test.tsx:38:5)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+PASS __tests__/battery.test.ts
+PASS __tests__/savedSettings.test.ts
+PASS __tests__/heartHistory.test.ts
+PASS __tests__/backendMigration.test.ts
+PASS __tests__/WorkoutRoute.test.tsx
+PASS __tests__/heartRate.test.ts
+PASS __tests__/autoDetect.test.ts
+PASS __tests__/ecg.test.ts
+PASS __tests__/bandName.test.ts
+PASS __tests__/appVersion.test.ts
+
+Summary of all failing tests
+FAIL __tests__/HeartHistoryCard.test.tsx
+  ● keeps individual pulse records collapsed until requested
+
+    TypeError: Cannot read properties of undefined (reading 'props')
+
+      34 |
+      35 |   expect(hasPreviousTime()).toBe(false);
+    > 36 |   expect(toggle().props.accessibilityState.expanded).toBe(false);
+         |                  ^
+      37 |   await act(async () => toggle().props.onPress());
+      38 |   expect(hasPreviousTime()).toBe(true);
+      39 |   expect(toggle().props.accessibilityState.expanded).toBe(true);
+
+      at Object.<anonymous> (__tests__/HeartHistoryCard.test.tsx:36:18)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+  ● tapping and dragging selects recorded bpm and time, and releases the page scroll lock
+
+    No instances found with props: {"testID":"recorded-heart-chart"}
+
+      64 |   });
+      65 |   const chart = () =>
+    > 66 |     screen.root.findByProps({ testID: 'recorded-heart-chart' });
+         |                 ^
+      67 |   const value = () => chart().props.accessibilityValue.text;
+      68 |   const event = (x: number, time = 1) => ({
+      69 |     nativeEvent: { locationX: x, pageX: x, pageY: 20 },
+
+      at expectOne (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:16157:13)
+      at ReactTestInstance.Object.<anonymous>.process.env.NODE_ENV._proto.findByProps (node_modules/react-test-renderer/cjs/react-test-renderer.development.js:18256:18)
+      at findByProps (__tests__/HeartHistoryCard.test.tsx:66:17)
+      at chart (__tests__/HeartHistoryCard.test.tsx:91:5)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:22:7
+      at node_modules/@babel/runtime/helpers/asyncToGenerator.js:14:12
+      at Object.<anonymous>.process.env.NODE_ENV.exports.act (node_modules/react/cjs/react.development.js:890:22)
+      at Object.<anonymous> (__tests__/HeartHistoryCard.test.tsx:90:12)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+FAIL __tests__/sleep.test.ts
+  ● weekly totals combine sessions on a date and preserve missing days
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 480
+    Received: undefined
+
+      76 |   );
+      77 |   expect(buckets).toHaveLength(7);
+    > 78 |   expect(buckets.at(-1)?.minutes).toBe(480);
+         |                                   ^
+      79 |   expect(buckets.at(-2)?.minutes).toBeUndefined();
+      80 |   expect(buckets.at(-3)?.minutes).toBe(400);
+      81 | });
+
+      at Object.toBe (__tests__/sleep.test.ts:78:35)
+
+  ● six-month averages divide by recorded dates, including naps, across a year boundary
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: "2025-08-01"
+    Received: "2026-12-24"
+
+      90 |     '6M',
+      91 |   );
+    > 92 |   expect(buckets[0].key).toBe('2025-08-01');
+         |                          ^
+      93 |   expect(buckets.at(-1)?.minutes).toBe(440);
+      94 |   expect(buckets.at(-1)?.days).toBe(2);
+      95 |   expect(buckets[0].minutes).toBeUndefined();
+
+      at Object.toBe (__tests__/sleep.test.ts:92:26)
+
+FAIL __tests__/SleepPresentation.test.tsx
+  ● switches between real stage data and period history without showing a fabricated timeline
+
+    expect(received).toBeGreaterThan(expected)
+
+    Expected: > 0
+    Received:   0
+
+      36 |   expect(
+      37 |     screen.root.findAllByProps({ testID: 'sleep-stage-deep' }).length,
+    > 38 |   ).toBeGreaterThan(0);
+         |     ^
+      39 |   expect(
+      40 |     screen.root.findAllByProps({ testID: 'sleep-stage-rem' }).length,
+      41 |   ).toBeGreaterThan(0);
+
+      at Object.toBeGreaterThan (__tests__/SleepPresentation.test.tsx:38:5)
+      at asyncGeneratorStep (node_modules/@babel/runtime/helpers/asyncToGenerator.js:3:17)
+      at _next (node_modules/@babel/runtime/helpers/asyncToGenerator.js:17:9)
+
+
+Test Suites: 3 failed, 34 passed, 37 total
+Tests:       5 failed, 291 passed, 296 total
+Snapshots:   0 total
+Time:        13.256 s
+Ran all test suites.

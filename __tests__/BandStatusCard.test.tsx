@@ -53,6 +53,40 @@ const press = async (label: string) =>
   act(async () => {
     button(label).props.onPress();
   });
+
+test('shows connection progress separately from sync and exposes retry for a failed attempt', async () => {
+  const retry = jest.fn();
+  await act(async () => {
+    screen.update(
+      <BandStatusCard
+        {...props}
+        connected={false}
+        connection="Verifying band…"
+        connecting
+      />,
+    );
+  });
+  expect(
+    screen.root.findAllByProps({ testID: 'band-sync-spinner' }).length,
+  ).toBeGreaterThan(0);
+  await press('Band status');
+  expect(text()).toContain('Verifying band…');
+  expect(text()).not.toContain('Syncing');
+  await act(async () => {
+    screen.update(
+      <BandStatusCard
+        {...props}
+        connected={false}
+        connection="Connection failed"
+        connectionError="Band verification timed out."
+        retry={retry}
+      />,
+    );
+  });
+  expect(text()).toContain('Band verification timed out.');
+  await press('Retry connection');
+  expect(retry).toHaveBeenCalledTimes(1);
+});
 const ring = () =>
   screen.root.findAllByProps({ testID: 'band-status-ring' })[0];
 beforeEach(async () => {

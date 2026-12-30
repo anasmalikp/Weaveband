@@ -44,6 +44,7 @@ NativeModules.Band = {
   closeConnection: jest.fn(async () => {}),
   scan: jest.fn(async () => {}),
   connect: jest.fn(async () => {}),
+  cancelConnectionAttempt: jest.fn(async () => {}),
   disconnect: jest.fn(async () => {}),
   readBattery: jest.fn(async () => ({
     isPercent: true,
@@ -952,6 +953,233 @@ test('scans, verifies a selected band, and reads battery before activity', async
   await press('Back');
   expect(text()).toContain('80%');
   expect(await bandPanelText()).toContain('Charging');
+});
+
+async function selectNearbyBand() {
+  await press('Connect your band');
+  await press('Search for a band');
+  await emit({
+    type: 'device',
+    name: 'Nearby band',
+    address: 'AA:BB:CC:DD:EE:FF',
+    rssi: -50,
+  });
+}
+
+function startNearbyConnection() {
+  const button = screen.root.findAll(
+    n =>
+      n.props.accessibilityRole === 'button' &&
+      n.props.accessibilityLabel === 'Connect to Nearby band',
+  )[0];
+  return button.props.onPress() as Promise<void>;
+}
+
+test('failed verification shows the real failure and lets the same band retry without unpairing', async () => {
+  await selectNearbyBand();
+  NativeModules.Band.connect.mockRejectedValueOnce({
+    code: 'NOTIFY',
+    message: 'Could not enable band notifications.',
+  });
+  await press('Connect to Nearby band');
+  expect(text()).toContain('Connection failed');
+  expect(text()).toContain('Could not enable band notifications.');
+  expect(text()).not.toContain('Switching bands');
+  expect(text()).toContain('Retry connection');
+  expect(NativeModules.Band.cancelConnectionAttempt).toHaveBeenCalledWith(
+    'AA:BB:CC:DD:EE:FF',
+  );
+  await press('Retry connection');
+  expect(bandControlValue()).toContain('Connected');
+  expect(NativeModules.Band.connect).toHaveBeenCalledTimes(2);
+  expect(NativeModules.Band.disconnect).not.toHaveBeenCalled();
+});
+
+test('a missing native callback times out, ignores late connection events and permits a clean retry', async () => {
+  await selectNearbyBand();
+  jest.useFakeTimers();
+  let finish!: () => void;
+  let pending!: Promise<void>;
+  NativeModules.Band.connect.mockImplementationOnce(
+    () =>
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+  );
+  try {
+    await act(async () => {
+      pending = startNearbyConnection();
+    });
+    expect(text()).toContain('Connecting to band…');
+    await emit({
+      type: 'state',
+      state: 'releasing',
+      address: 'AA:BB:CC:DD:EE:FF',
+    });
+    expect(text()).toContain('Closing previous connection…');
+    await emit({
+      type: 'state',
+      state: 'enabling',
+      address: 'AA:BB:CC:DD:EE:FF',
+    });
+    expect(text()).toContain('Enabling Bluetooth updates…');
+    await emit({
+      type: 'state',
+      state: 'authenticating',
+      address: 'AA:BB:CC:DD:EE:FF',
+    });
+    expect(text()).toContain('Verifying band…');
+    expect(NativeModules.Band.readBattery).not.toHaveBeenCalled();
+    await act(async () => {
+      jest.advanceTimersByTime(45_000);
+      await pending;
+    });
+    expect(text()).toContain('Verifying band timed out');
+    expect(text()).toContain('Retry connection');
+    expect(bandControlValue()).toContain('Connection failed');
+    await emit({
+      type: 'state',
+      state: 'connected',
+      address: 'AA:BB:CC:DD:EE:FF',
+    });
+    await act(async () => {
+      finish();
+    });
+    expect(bandControlValue()).toContain('Connection failed');
+    expect(NativeModules.Band.readBattery).not.toHaveBeenCalled();
+    await press('Retry connection');
+    expect(bandControlValue()).toContain('Connected');
+    expect(NativeModules.Band.readBattery).toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('permission denial ends selection before native connect and retry requests permission again', async () => {
+  await selectNearbyBand();
+  (PermissionsAndroid.requestMultiple as jest.Mock).mockResolvedValueOnce({
+    'android.permission.BLUETOOTH_CONNECT': 'denied',
+  });
+  await press('Connect to Nearby band');
+  expect(text()).toContain('Retry connection');
+  expect(NativeModules.Band.connect).not.toHaveBeenCalled();
+  await press('Retry connection');
+  expect(bandControlValue()).toContain('Connected');
+});
+
+test('cancel releases a pending connection immediately and enables retry', async () => {
+  await selectNearbyBand();
+  let pending!: Promise<void>;
+  NativeModules.Band.connect.mockImplementationOnce(
+    () => new Promise(() => {}),
+  );
+  await act(async () => {
+    pending = startNearbyConnection();
+  });
+  await press('Cancel connection');
+  await pending;
+  expect(text()).toContain('Connection attempt cancelled.');
+  expect(text()).toContain('Retry connection');
+  await press('Retry connection');
+  expect(bandControlValue()).toContain('Connected');
+});
+
+test('stalled cache loading retains authenticated connection and a later sync can recover', async () => {
+  await selectNearbyBand();
+  jest.useFakeTimers();
+  let pending!: Promise<void>;
+  let oldCache!: (value: object) => void;
+  NativeModules.Band.getHealthCache.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        oldCache = resolve;
+      }),
+  );
+  try {
+    await act(async () => {
+      pending = startNearbyConnection();
+    });
+    expect(text()).toContain('Loading saved band data…');
+    await act(async () => {
+      jest.advanceTimersByTime(8_000);
+      await pending;
+    });
+    expect(bandControlValue()).toContain('Sync needs attention');
+    expect(NativeModules.Band.cancelConnectionAttempt).not.toHaveBeenCalled();
+    expect(await bandPanelText()).toContain('saved band data timed out');
+    await pull();
+    expect(bandControlValue()).toContain('Connected');
+    expect(NativeModules.Band.readBattery).toHaveBeenCalled();
+    await act(async () => {
+      oldCache({
+        version: 1,
+        address: 'AA:BB:CC:DD:EE:FF',
+        datasets: {},
+        checkpoints: {},
+        activity: { steps: 9999 },
+        activityAt: Date.now(),
+      });
+    });
+    await press('Back');
+    expect(text()).toContain('1,234');
+    expect(text()).not.toContain('9,999');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('a failed saved-band reconnect stops retrying automatically and exposes manual retry', async () => {
+  jest.useFakeTimers();
+  NativeModules.Band.getRememberedBand.mockResolvedValue({
+    address: 'AA:BB:CC:DD:EE:FF',
+    autoReconnect: true,
+    connected: false,
+    settings: {},
+  });
+  NativeModules.Band.reconnectRememberedBand.mockImplementationOnce(
+    () => new Promise(() => {}),
+  );
+  try {
+    await act(async () => {
+      screen.unmount();
+      screen = Renderer.create(<App />);
+    });
+    expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      jest.advanceTimersByTime(45_000);
+    });
+    expect(bandControlValue()).toContain('Connection failed');
+    await act(async () => {
+      jest.advanceTimersByTime(300_000);
+    });
+    expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(1);
+    await press('Band status');
+    await press('Retry connection');
+    expect(NativeModules.Band.reconnectRememberedBand).toHaveBeenCalledTimes(2);
+    expect(bandControlValue()).toContain('Connected');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('search stays usable after failure without accepting an abandoned connection', async () => {
+  await selectNearbyBand();
+  NativeModules.Band.connect.mockRejectedValueOnce(
+    new Error('Could not connect.'),
+  );
+  await press('Connect to Nearby band');
+  await press('Search for a band');
+  await emit({ type: 'state', state: 'scanning' });
+  expect(text()).toContain('Searching for bands…');
+  await emit({ type: 'state', state: 'disconnected' });
+  await emit({
+    type: 'device',
+    name: 'Nearby band',
+    address: 'AA:BB:CC:DD:EE:FF',
+    rssi: -50,
+  });
+  await press('Connect to Nearby band');
+  expect(bandControlValue()).toContain('Connected');
 });
 
 test('goal rings use saved targets and remain visible offline', async () => {

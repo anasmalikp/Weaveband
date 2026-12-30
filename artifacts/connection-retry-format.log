@@ -1,0 +1,4 @@
+App.tsx 238ms
+connectionAttempt.ts 10ms
+__tests__\App.test.tsx 64ms
+__tests__\connectionAttempt.test.ts 3ms

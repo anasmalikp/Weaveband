@@ -3,6 +3,10 @@ package com.pulseband;
 /** Runs on a plain JVM with assertions enabled; no device or SDK mocks needed. */
 public final class BandConnectionPolicyTest {
   public static void main(String[] args) {
+    assert BandConnectionPolicy.mayCancelConnection("AA:BB", "aa:bb");
+    assert !BandConnectionPolicy.mayCancelConnection("AA:BB", "11:22") : "Old cleanup cannot close a newly selected band";
+    assert !BandConnectionPolicy.mayCancelConnection(null, "AA:BB");
+    assert !BandConnectionPolicy.mayCancelConnection("AA:BB", null);
     assert BandConnectionPolicy.mayReconnectTo("AA:BB", null);
     assert BandConnectionPolicy.mayReconnectTo("AA:BB", "aa:bb");
     assert !BandConnectionPolicy.mayReconnectTo("AA:BB", "11:22") : "A failed new-band selection must not reconnect the old saved band";

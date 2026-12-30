@@ -47,6 +47,9 @@ export default function BandStatusCard({
   battery,
   refresh,
   canRefresh = true,
+  connecting = false,
+  connectionError,
+  retry,
   left = 16,
   top = 10,
 }: {
@@ -64,6 +67,9 @@ export default function BandStatusCard({
   battery?: Battery;
   refresh?: () => void;
   canRefresh?: boolean;
+  connecting?: boolean;
+  connectionError?: string;
+  retry?: () => void;
   left?: number;
   top?: number;
 }) {
@@ -85,13 +91,14 @@ export default function BandStatusCard({
     battery.value <= 100
       ? battery.value
       : undefined;
-  const ringColor = syncing
-    ? colors.accent
-    : connected && charge !== undefined
-    ? charge <= 20
-      ? BAND_BATTERY_LOW
-      : BAND_BATTERY_GOOD
-    : colors.inactive;
+  const ringColor =
+    syncing || connecting
+      ? colors.accent
+      : connected && charge !== undefined
+      ? charge <= 20
+        ? BAND_BATTERY_LOW
+        : BAND_BATTERY_GOOD
+      : colors.inactive;
   const ringProgress = syncing
     ? (percent ?? 0) / 100
     : connected
@@ -121,7 +128,7 @@ export default function BandStatusCard({
       } ${batteryText}`;
   useEffect(() => {
     rotation.setValue(0);
-    if (!syncing || !motion) return;
+    if ((!syncing && !connecting) || !motion) return;
     const animation = Animated.loop(
       Animated.timing(rotation, {
         toValue: 1,
@@ -132,7 +139,7 @@ export default function BandStatusCard({
     );
     animation.start();
     return () => animation.stop();
-  }, [syncing, motion, rotation]);
+  }, [syncing, connecting, motion, rotation]);
   const show = () => {
     Keyboard.dismiss();
     setOpen(true);
@@ -187,7 +194,7 @@ export default function BandStatusCard({
               }
             />
           </View>
-          {syncing && (
+          {(syncing || connecting) && (
             <Animated.View
               pointerEvents="none"
               testID="band-sync-spinner"
@@ -252,7 +259,7 @@ export default function BandStatusCard({
               />
             </View>
           )}
-          {connected && sync.phase === 'error' && (
+          {(connectionError || (connected && sync.phase === 'error')) && (
             <View
               pointerEvents="none"
               testID="band-sync-error-dot"
@@ -363,7 +370,15 @@ export default function BandStatusCard({
                   )}
                 </View>
               )}
-              {sync.phase === 'error' && (
+              {!!connectionError && (
+                <Text
+                  accessibilityRole="alert"
+                  style={[s.caption, { color: colors.errorText }]}
+                >
+                  {connectionError}
+                </Text>
+              )}
+              {connected && sync.phase === 'error' && (
                 <Text
                   accessibilityRole="alert"
                   style={[s.caption, { color: colors.errorText }]}
@@ -400,6 +415,26 @@ export default function BandStatusCard({
                   </View>
                 )}
               <View style={[s.actions, { borderTopColor: colors.border }]}>
+                {!!retry && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry connection"
+                    onPress={() => {
+                      setOpen(false);
+                      retry();
+                    }}
+                    style={[
+                      s.actionButton,
+                      { backgroundColor: colors.secondary },
+                    ]}
+                  >
+                    <Text
+                      style={[s.actionText, { color: colors.secondaryText }]}
+                    >
+                      Retry connection
+                    </Text>
+                  </Pressable>
+                )}
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {

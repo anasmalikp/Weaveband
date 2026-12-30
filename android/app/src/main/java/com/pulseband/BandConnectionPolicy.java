@@ -8,6 +8,9 @@ final class BandConnectionPolicy {
   static boolean currentDisconnect(int eventGeneration, int currentGeneration, String eventMac, String currentMac) {
     return eventGeneration == currentGeneration && eventMac != null && currentMac != null && eventMac.equalsIgnoreCase(currentMac);
   }
+  static boolean mayCancelConnection(String selectedMac, String requestedMac) {
+    return selectedMac != null && requestedMac != null && selectedMac.equalsIgnoreCase(requestedMac);
+  }
   private static final long[] RETRY_DELAYS = {5_000, 30_000, 120_000};
 
   static long retryDelay(int attempt) {

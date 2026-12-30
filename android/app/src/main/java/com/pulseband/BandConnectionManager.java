@@ -44,6 +44,8 @@ final class BandConnectionManager {
   private int generation, operation;
   private boolean stopping;
   private boolean disconnecting;
+  private boolean connectionInProgress;
+  private String connectionPhase = "connecting";
   private int sleepHistoryDays = 3;
   private Promise pending;
   private Runnable timeout;
@@ -1113,6 +1115,7 @@ final class BandConnectionManager {
   }
 
   private void state(String value) {
+    if (connectionInProgress) connectionPhase = value;
     WritableMap m = Arguments.createMap();
     m.putString("state", value);
     if (address != null) m.putString("address", address);
@@ -1185,7 +1188,9 @@ final class BandConnectionManager {
     operation++;
     timeout =
         () -> {
-          fail("TIMEOUT", "The band did not respond. Reconnect and try again.");
+          fail("TIMEOUT", connectionInProgress
+              ? "Band connection timed out during " + connectionPhase + ". Disconnect the band from other phones or apps and retry."
+              : "The band did not respond. Reconnect and try again.");
           reset("Connection timed out");
         };
     handler.postDelayed(timeout, milliseconds);
@@ -1208,6 +1213,10 @@ final class BandConnectionManager {
     Promise p = pending;
     pending = null;
     handler.removeCallbacks(timeout);
+    if (connectionInProgress) {
+      retriesPaused = true;
+      connectionInProgress = false;
+    }
     android.util.Log.w("PulseBand", "Request failed: " + code + " " + message);
     p.reject(code, message);
     if (code.equals("AUTH") || code.equals("SAVED_STATE")) retriesPaused = true;
@@ -1335,6 +1344,7 @@ final class BandConnectionManager {
   public void connect(String mac, String password, Promise promise) {
     handler.post(
         () -> {
+          try {
           if (!BluetoothAdapter.checkBluetoothAddress(mac) || !password.matches("[0-9]{4}")) {
             promise.reject("INPUT", "Use a valid band address and a four-digit password.");
             return;
@@ -1349,8 +1359,10 @@ final class BandConnectionManager {
           BandCompanionSetup.stopObserving(context);
           explicitStop = true;
           if (address != null || pending != null) reset("Switching band connection");
+          state("releasing");
           afterTransportReleased(mac, releasingAddress, generation, SystemClock.elapsedRealtime() + 3000, promise, () -> {
           if (!begin(promise, false, 35000)) return;
+          connectionInProgress = true;
           releasingAddress = null;
           explicitStop = false;
           retriesPaused = false;
@@ -1382,7 +1394,7 @@ final class BandConnectionManager {
                                   ? "Band is in firmware recovery mode."
                                   : "Could not connect to the band.");
                           reset("Connection failed");
-                        }
+                        } else if (!ready && connectionPhase.equals("connecting")) state("enabling");
                       }),
               code ->
                   handler.post(
@@ -1394,6 +1406,7 @@ final class BandConnectionManager {
                           return;
                         }
                         state("authenticating");
+                        try {
                         sdk.confirmDevicePwd(
                             write ->
                                 handler.post(
@@ -1475,9 +1488,37 @@ final class BandConnectionManager {
                             data -> {},
                             password,
                             true);
+                        } catch (Exception failure) {
+                          fail("AUTH", "Could not verify the band. Retry the connection.");
+                          reset("Authentication failed");
+                        }
                       }));
           });
+          } catch (Exception failure) {
+            connectionStartFailed(promise);
+          }
         });
+  }
+
+  private void connectionStartFailed(Promise promise) {
+    if (pending == promise) fail("CONNECT", "Could not start the Bluetooth connection. Check Nearby devices permission and retry.");
+    else promise.reject("CONNECT", "Could not start the Bluetooth connection. Check Nearby devices permission and retry.");
+    explicitStop = true;
+    retriesPaused = true;
+    reset("Connection failed");
+  }
+
+  public void cancelConnectionAttempt(String mac, Promise promise) {
+    handler.post(() -> {
+      if (BandConnectionPolicy.mayCancelConnection(selectedAddress, mac)) {
+        explicitStop = true;
+        retriesPaused = true;
+        cancelRetry();
+        reset("Connection attempt cancelled. Retry when ready.");
+        updateBackgroundPolicy();
+      }
+      promise.resolve(null);
+    });
   }
 
   private void afterTransportReleased(String selected, String previous, int selectionGeneration,
@@ -1499,12 +1540,14 @@ final class BandConnectionManager {
       promise.reject("RELEASING", "The previous band's connection is still closing. Try connecting again in a moment.");
       return;
     }
-    connect.run();
+    try { connect.run(); }
+    catch (Exception failure) { connectionStartFailed(promise); }
   }
 
   private void completeAuthentication(int token, String mac, String password) {
     if (token != generation || ready || authenticatedData == null || !functionReady) return;
     ready = true;
+    connectionInProgress = false;
     try {
       if (!widgetConnection) preferences.rememberConnection(mac, password, resolvedDeviceName(mac));
     } catch (Exception storage) {

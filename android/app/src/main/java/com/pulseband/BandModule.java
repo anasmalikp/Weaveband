@@ -54,6 +54,11 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   }
 
   @ReactMethod
+  public void cancelConnectionAttempt(String mac, Promise promise) {
+    manager.cancelConnectionAttempt(mac, promise);
+  }
+
+  @ReactMethod
   public void getHealthCache(String mac, Promise promise) {
     manager.getHealthCache(mac, promise);
   }

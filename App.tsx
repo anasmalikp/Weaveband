@@ -61,6 +61,12 @@ import {
   type UploadStatus,
 } from './wellnessSync';
 import BandConnection from './BandConnection';
+import {
+  ConnectionAttempt,
+  connectionLabels,
+  connectionFailureMessage,
+  loadSavedBandData,
+} from './connectionAttempt';
 import BandStatusCard, { type ReportedBandStatus } from './BandStatusCard';
 import WearDetectionTest from './WearDetectionTest';
 import { bandDisplayName } from './bandName';
@@ -176,6 +182,7 @@ interface BandAPI extends SyncBand {
   closeConnection?(): Promise<void>;
   scan(): Promise<void>;
   connect(address: string, password: string): Promise<void>;
+  cancelConnectionAttempt?(address: string): Promise<void>;
   disconnect(): Promise<{
     released: boolean;
     manualForgetRequired: boolean;
@@ -212,6 +219,8 @@ const labels: Record<string, string> = {
   scanning: 'Searching nearby',
   connecting: 'Connecting…',
   authenticating: 'Verifying band…',
+  releasing: 'Closing previous connection…',
+  enabling: 'Enabling Bluetooth updates…',
   connected: 'Band connected',
 };
 async function permissions() {
@@ -415,6 +424,13 @@ function Dashboard() {
     useState<ReportedBandStatus>();
   const desiredAddress = useRef<string | undefined>(undefined);
   const selectingBand = useRef(false);
+  const activeConnection = useRef<ConnectionAttempt | undefined>(undefined);
+  const connectionEventsBlocked = useRef(false);
+  const lastConnection = useRef<
+    { device: Device; password: string; reconnect: boolean } | undefined
+  >(undefined);
+  const [connectionStage, setConnectionStage] = useState<string>();
+  const [connectionFailure, setConnectionFailure] = useState<string>();
   const initialFlight = useRef<
     { token: number; address?: string; promise: Promise<void> } | undefined
   >(undefined);
@@ -463,6 +479,11 @@ function Dashboard() {
   }, []);
   const session = useRef(0);
   const connected = state === 'connected';
+  const connectionText =
+    connectionStage ??
+    (!connected && connectionFailure
+      ? 'Connection failed'
+      : labels[state] ?? state);
   const bandLabel = bandDisplayName(savedConfiguration.bandName);
   const deviceLabel = (device: Device) =>
     device.address === remembered?.address &&
@@ -860,6 +881,15 @@ function Dashboard() {
     const subscription = events.addListener('BandEvent', payload => {
       const event = payload as BandEvent & { address?: string };
       if (
+        connectionEventsBlocked.current &&
+        event.type !== 'device' &&
+        !(
+          event.type === 'state' &&
+          (event.state === 'scanning' || event.state === 'disconnected')
+        )
+      )
+        return;
+      if (
         event.type !== 'device' &&
         event.address &&
         desiredAddress.current &&
@@ -900,12 +930,25 @@ function Dashboard() {
         );
       }
       if (event.type === 'state') {
+        if (
+          activeConnection.current &&
+          (event.state === 'releasing' ||
+            event.state === 'connecting' ||
+            event.state === 'enabling' ||
+            event.state === 'authenticating')
+        ) {
+          activeConnection.current.stage = event.state;
+          setConnectionStage(connectionLabels[event.state]);
+        }
         setState(event.state);
         connectedRef.current = event.state === 'connected';
         if (event.state === 'connected') {
+          setConnectionFailure(undefined);
           setDisconnectNotice(undefined);
           retryAttempts.current = 0;
           clearTimeout(retryTimer.current);
+          // The explicit attempt restores/syncs once its native promise resolves.
+          if (activeConnection.current) return;
           const token = session.current;
           restoreRef
             .current()
@@ -926,6 +969,8 @@ function Dashboard() {
             setState('connecting');
             return;
           }
+          activeConnection.current?.cancel();
+          setConnectionStage(undefined);
           syncController.current?.cancel();
           if (!selectingBand.current) session.current++;
           requestQueue.current = Promise.resolve();
@@ -1007,6 +1052,7 @@ function Dashboard() {
       .catch(() => {});
     return () => {
       mounted.current = false;
+      activeConnection.current?.cancel();
       clearTimeout(retryTimer.current);
       session.current = -1;
       subscription.remove();
@@ -1331,7 +1377,9 @@ function Dashboard() {
   };
   restoreRef.current = async () => {
     const request = ++preferenceRequest.current;
-    const saved = await band.getRememberedBand?.();
+    const saved = await loadSavedBandData(async () =>
+      band.getRememberedBand?.(),
+    );
     if (!mounted.current || request !== preferenceRequest.current)
       return undefined;
     if (!saved) return undefined;
@@ -1398,7 +1446,12 @@ function Dashboard() {
           !latestWorkout.current,
         yieldRequested: () => foregroundRequests.current > 0,
         publish: cache => {
-          if (!mounted.current || syncAddress.current !== cache.address) return;
+          if (
+            !mounted.current ||
+            syncController.current !== controller ||
+            syncAddress.current !== cache.address
+          )
+            return;
           setHealthCache(cache);
           setActivity(cache.activity);
           setActivityAt(cache.activityAt);
@@ -1409,7 +1462,11 @@ function Dashboard() {
             setUpdated(new Date(cache.lastSuccessAt).toLocaleString());
         },
         status: status => {
-          if (mounted.current && syncAddress.current === saved.address) {
+          if (
+            mounted.current &&
+            syncController.current === controller &&
+            syncAddress.current === saved.address
+          ) {
             if (status.phase === 'error')
               basicSyncError.current = status.message;
             if (status.phase === 'idle') basicSyncPaused.current = true;
@@ -1426,14 +1483,24 @@ function Dashboard() {
         },
       });
       syncController.current = controller;
-      historyRestore.current = controller.restore();
+      historyRestore.current = loadSavedBandData(() => controller.restore());
       await historyRestore.current.catch(failure => {
-        if (mounted.current)
+        const ownsRestore =
+          syncController.current === controller &&
+          request === preferenceRequest.current;
+        controller.cancel();
+        if (ownsRestore) {
+          syncController.current = undefined;
+          syncAddress.current = undefined;
+          historyRestore.current = undefined;
+        }
+        if (mounted.current && ownsRestore)
           setSyncStatus({
             phase: 'error',
             message:
               failure instanceof Error ? failure.message : String(failure),
           });
+        throw failure;
       });
     }
     return saved;
@@ -1449,28 +1516,27 @@ function Dashboard() {
     if (
       !mounted.current ||
       reconnecting.current ||
+      activeConnection.current ||
       connectedRef.current ||
       !rememberedRef.current ||
       (!manual && !autoWanted.current)
     )
       return;
     reconnecting.current = true;
-    let succeeded = false;
     try {
-      await run(async () => {
-        if (manual) await permissions();
-        if (!band.reconnectRememberedBand)
-          throw new Error('Select your band to reconnect.');
-        await band.reconnectRememberedBand();
-        connectedRef.current = true;
-        setState('connected');
-        await restoreRef.current();
-        succeeded = true;
-      });
+      await connectBand(
+        {
+          address: rememberedRef.current.address,
+          name: bandLabel,
+          rssi: 0,
+        },
+        '0000',
+        true,
+        manual,
+      );
     } finally {
       reconnecting.current = false;
     }
-    if (succeeded && mounted.current) await initialReadRef.current();
   };
   const scan = () => {
     if (!accountRef.current?.token) {
@@ -1482,28 +1548,50 @@ function Dashboard() {
     clearTimeout(retryTimer.current);
     return run(async () => {
       await permissions();
+      setConnectionFailure(undefined);
       setDevices([]);
       await band.scan();
     });
   };
-  const connect = async (device: Device) => {
+  const connect = (device: Device) =>
+    connectBand(device, useCustomPassword ? password : '0000');
+  async function connectBand(
+    device: Device,
+    code: string,
+    reconnect = false,
+    manual = true,
+  ) {
     if (!accountRef.current?.token) {
       setError('Sign in or create an account before connecting your band.');
       setAccountOpen(true);
       return;
     }
+    activeConnection.current?.cancel();
+    const attempt = new ConnectionAttempt();
+    activeConnection.current = attempt;
+    connectionEventsBlocked.current = false;
+    lastConnection.current = { device, password: code, reconnect };
+    autoWanted.current = false;
+    clearTimeout(retryTimer.current);
     // Invalidate every old-band continuation before the native selection begins.
     session.current++;
+    const token = session.current;
+    const current = () => mounted.current && token === session.current;
     preferenceRequest.current++;
     selectingBand.current = true;
     desiredAddress.current = device.address;
     connectedRef.current = false;
-    syncController.current?.cancel('Switching bands…');
+    syncController.current?.cancel();
+    setSyncStatus({ phase: 'idle', message: '' });
+    setConnectionFailure(undefined);
+    setConnectionStage(connectionLabels.permissions);
+    setError('');
     syncController.current = undefined;
     syncAddress.current = undefined;
     initialFlight.current = undefined;
     requestQueue.current = Promise.resolve();
-    foregroundRequests.current = 0;
+    foregroundRequests.current = 1;
+    setBusy(true);
     setRefreshing(false);
     pulling.current = false;
     setReportedBandStatus(undefined);
@@ -1514,27 +1602,82 @@ function Dashboard() {
       rememberedRef.current = undefined;
     }
     blockedSyncAddressesRef.current.delete(device.address);
+    let authenticated = false;
     let succeeded = false;
     try {
-      await run(async () => {
-        await permissions();
-        await band.connect(
-          device.address,
-          useCustomPassword ? password : '0000',
-        );
+      await attempt.run(async () => {
+        if (manual) await permissions();
+        attempt.check();
+        if (!current()) return;
+        attempt.stage = 'connecting';
+        setConnectionStage(connectionLabels.connecting);
+        if (reconnect) {
+          if (!band.reconnectRememberedBand)
+            throw new Error('Select your band to reconnect.');
+          await band.reconnectRememberedBand();
+        } else await band.connect(device.address, code);
+        attempt.check();
+        if (!current()) return;
+        authenticated = true;
+        selectingBand.current = false;
         connectedRef.current = true;
         setState('connected');
-        await restoreRef.current();
+        attempt.stage = 'restoring';
+        setConnectionStage(connectionLabels.restoring);
+        setSyncStatus({
+          phase: 'syncing',
+          progress: 0,
+          stage: 'Preparing',
+          message: 'Loading saved band data…',
+        });
+        const restored = await restoreRef.current();
+        attempt.check();
+        if (!current()) return;
+        if (
+          !restored ||
+          restored.address.toLowerCase() !== device.address.toLowerCase()
+        )
+          throw new Error(
+            'Connected, but saved band details are unavailable. Try syncing again.',
+          );
         succeeded = true;
       });
-    } finally {
-      selectingBand.current = false;
-      if (!succeeded) {
+    } catch (failure) {
+      if (!current()) return;
+      preferenceRequest.current++;
+      const message = connectionFailureMessage(failure);
+      setError(message);
+      if (authenticated && connectedRef.current) {
+        setSyncStatus({ phase: 'error', message });
+      } else {
+        // Block abandoned callbacks until the next deliberate attempt.
+        connectionEventsBlocked.current = true;
+        autoWanted.current = false;
+        setConnectionFailure(message);
         connectedRef.current = false;
         setState('disconnected');
+        setSyncStatus({ phase: 'idle', message: '' });
+        band.cancelConnectionAttempt?.(device.address).catch(() => {});
+      }
+    } finally {
+      if (mounted.current && activeConnection.current === attempt) {
+        selectingBand.current = false;
+        activeConnection.current = undefined;
+        setConnectionStage(undefined);
+        setBusy(false);
+        if (current()) {
+          requestQueue.current = Promise.resolve();
+          foregroundRequests.current = 0;
+        }
       }
     }
-    if (succeeded) await initialReadRef.current();
+    if (succeeded && current() && connectedRef.current)
+      await initialReadRef.current();
+  }
+  const retryConnection = () => {
+    const last = lastConnection.current;
+    if (last) return connectBand(last.device, last.password, last.reconnect);
+    return reconnectRef.current(true);
   };
   const toggleHeart = () =>
     run(async () => {
@@ -2031,6 +2174,32 @@ function Dashboard() {
                     ? 'Connected and authenticated over Bluetooth LE'
                     : 'Keep your band charged and close to your phone.'}
                 </Text>
+                <Text
+                  testID="band-connection-status"
+                  accessibilityLiveRegion="polite"
+                  style={s.muted}
+                >
+                  {connectionText}
+                </Text>
+                {!connected && !!connectionFailure && (
+                  <>
+                    <Text accessibilityRole="alert" style={s.caption}>
+                      {connectionFailure}
+                    </Text>
+                    <Button
+                      label="Retry connection"
+                      disabled={!!connectionStage}
+                      onPress={retryConnection}
+                    />
+                  </>
+                )}
+                {!connected && !!connectionStage && (
+                  <Button
+                    label="Cancel connection"
+                    secondary
+                    onPress={() => activeConnection.current?.cancel()}
+                  />
+                )}
                 {connected ? (
                   <>
                     <Text style={s.muted} testID="band-firmware-version">
@@ -2597,7 +2766,14 @@ function Dashboard() {
           colors={colors}
           name={remembered ? bandLabel : 'Your band'}
           connected={connected}
-          connection={labels[state] ?? state}
+          connection={connectionText}
+          connecting={!!connectionStage && !connected}
+          connectionError={!connected ? connectionFailure : undefined}
+          retry={
+            !connected && connectionFailure && !connectionStage
+              ? retryConnection
+              : undefined
+          }
           sync={syncStatus}
           report={
             reportedBandStatus?.address === remembered?.address

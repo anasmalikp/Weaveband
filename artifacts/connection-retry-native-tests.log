@@ -1,0 +1,3 @@
+Connection policy passed: 16 lifecycle combinations, finite retries, increasing delays, no idle retention.
+Widget refresh policy passed: no overlap, cooldown, stale callbacks, single completion, finite deadline.
+Band scan names passed: configured nicknames, fresh advertisements, Unicode, malformed data and fallback.
