@@ -185,6 +185,9 @@ test('an interrupted transfer keeps cached readings and allows sync to resume', 
       'Sync paused after its background time limit. Saved readings were kept.',
   });
   expect(bandControlValue()).toContain('Sync needs attention');
+  const message = await bandPanelText();
+  expect(message).toContain('tap Sync now to resume');
+  expect(message).not.toContain('Open the app to resume');
   await act(async () => {
     finish({ steps: 9999, distance: 9, calories: 900 });
   });

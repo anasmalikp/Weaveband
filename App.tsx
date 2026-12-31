@@ -902,17 +902,22 @@ function Dashboard() {
         return;
       if (event.type === 'bandStatus') setReportedBandStatus(event);
       if (event.type === 'syncInterrupted') {
+        const resumeMessage =
+          AppState.currentState !== 'background' &&
+          AppState.currentState !== 'inactive'
+            ? 'Sync paused in the background. Saved readings were kept. Pull down to refresh or tap Sync now to resume.'
+            : 'Sync paused in the background. Saved readings were kept. Open the app to resume.';
         session.current++;
         preferenceRequest.current++;
         activeConnection.current?.cancel();
-        syncController.current?.cancel(event.message);
+        syncController.current?.cancel(resumeMessage);
         initialFlight.current = undefined;
         requestQueue.current = Promise.resolve();
         foregroundRequests.current = 0;
         pulling.current = false;
         setBusy(false);
         setRefreshing(false);
-        setSyncStatus({ phase: 'error', message: event.message });
+        setSyncStatus({ phase: 'error', message: resumeMessage });
       }
       if (event.type === 'featureProgress' || event.type === 'sleepProgress') {
         if (syncSegment.current === 'basic')

@@ -175,6 +175,7 @@ final class BandConnectionManager {
   private void expireTransfers() {
     if (transfers.isEmpty()) return;
     long remaining = transfers.remaining(SystemClock.elapsedRealtime());
+    if (remaining < 0) return;
     if (remaining > 0) {
       handler.postDelayed(transferExpiry, remaining);
       return;
@@ -182,7 +183,7 @@ final class BandConnectionManager {
     transfers.clear();
     android.util.Log.w("PulseBand", "Sync protection expired");
     WritableMap event = Arguments.createMap();
-    event.putString("message", "Sync paused after its background time limit. Saved readings were kept; reopen the app to resume.");
+    event.putString("message", "Sync paused in the background. Saved readings were kept.");
     emit("syncInterrupted", event);
     if (pending != null && !connectionInProgress && !features.isMeasuring() && !workoutActive) {
       fail("SYNC_TIMEOUT", "Sync stopped responding. Saved readings were kept.");
@@ -195,13 +196,15 @@ final class BandConnectionManager {
     if (transfers.isEmpty()) return;
     transfers.progress(SystemClock.elapsedRealtime());
     handler.removeCallbacks(transferExpiry);
-    handler.postDelayed(transferExpiry, transfers.remaining(SystemClock.elapsedRealtime()));
+    long remaining = transfers.remaining(SystemClock.elapsedRealtime());
+    if (remaining >= 0) handler.postDelayed(transferExpiry, remaining);
   }
 
   void beginBackgroundTransfer(Promise promise) {
     handler.post(() -> {
       if (!ready) { promise.resolve(null); return; }
       int token = ++nextTransfer;
+      transfers.setForeground(foreground, SystemClock.elapsedRealtime());
       transfers.add(token, SystemClock.elapsedRealtime());
       syncProgress();
       // Start while visible, before screen lock can restrict service creation.
@@ -3138,6 +3141,8 @@ final class BandConnectionManager {
   void onHostResume() {
     handler.post(() -> {
       foreground = true;
+      transfers.setForeground(true, SystemClock.elapsedRealtime());
+      syncProgress();
       android.util.Log.i("PulseBand", "App foreground: connected=" + ready + " syncing=" + !transfers.isEmpty());
       if (userStartedWorkout && workoutActive && !"PAUSED".equals(workoutLastRunState)) {
         workoutHeartAttempts = 0;
@@ -3160,6 +3165,8 @@ final class BandConnectionManager {
   void onHostPause() {
     handler.post(() -> {
       foreground = false;
+      transfers.setForeground(false, SystemClock.elapsedRealtime());
+      syncProgress();
       handler.removeCallbacks(workoutTelemetryPoll);
       if (workoutHeartActive) { workoutHeartActive = false; stopHeartInternal(null, true); }
       stopScan();
