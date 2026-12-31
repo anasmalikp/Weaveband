@@ -17,7 +17,15 @@ final class BandConnectionPolicy {
     return attempt >= 0 && attempt < RETRY_DELAYS.length ? RETRY_DELAYS[attempt] : -1;
   }
 
-  static boolean retain(boolean alerts, boolean workout, boolean foreground, boolean transfer) {
-    return alerts || workout || (!foreground && transfer);
+  static boolean retain(boolean alerts, boolean workout, boolean transfer) {
+    return alerts || workout || transfer;
+  }
+
+  static boolean stopSensorsOnPause(boolean userWorkout, boolean transferOrCommand) {
+    return !userWorkout && !transferOrCommand;
+  }
+
+  static boolean foregroundReconnect(boolean ready, boolean pending, boolean scanning, boolean disconnecting) {
+    return !ready && !pending && !scanning && !disconnecting;
   }
 }

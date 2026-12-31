@@ -169,20 +169,44 @@ final class BandConnectionManager {
   }
   private long connectedAt;
   private int nextTransfer;
-  private final java.util.Set<Integer> transfers = new java.util.HashSet<>();
+  private final BandSyncLease transfers = new BandSyncLease();
   private final Runnable transferExpiry = this::expireTransfers;
 
   private void expireTransfers() {
+    if (transfers.isEmpty()) return;
+    long remaining = transfers.remaining(SystemClock.elapsedRealtime());
+    if (remaining > 0) {
+      handler.postDelayed(transferExpiry, remaining);
+      return;
+    }
     transfers.clear();
+    android.util.Log.w("PulseBand", "Sync protection expired");
+    WritableMap event = Arguments.createMap();
+    event.putString("message", "Sync paused after its background time limit. Saved readings were kept; reopen the app to resume.");
+    emit("syncInterrupted", event);
+    if (pending != null && !connectionInProgress && !features.isMeasuring() && !workoutActive) {
+      fail("SYNC_TIMEOUT", "Sync stopped responding. Saved readings were kept.");
+      reset("Sync interrupted");
+    }
     updateBackgroundPolicy();
+  }
+
+  private void syncProgress() {
+    if (transfers.isEmpty()) return;
+    transfers.progress(SystemClock.elapsedRealtime());
+    handler.removeCallbacks(transferExpiry);
+    handler.postDelayed(transferExpiry, transfers.remaining(SystemClock.elapsedRealtime()));
   }
 
   void beginBackgroundTransfer(Promise promise) {
     handler.post(() -> {
       if (!ready) { promise.resolve(null); return; }
       int token = ++nextTransfer;
-      if (transfers.isEmpty()) handler.postDelayed(transferExpiry, 180_000);
-      transfers.add(token);
+      transfers.add(token, SystemClock.elapsedRealtime());
+      syncProgress();
+      // Start while visible, before screen lock can restrict service creation.
+      updateBackgroundPolicy();
+      android.util.Log.i("PulseBand", "Sync protection begun: service=" + serviceRequested);
       promise.resolve(token);
     });
   }
@@ -192,6 +216,7 @@ final class BandConnectionManager {
       transfers.remove((int) token);
       if (transfers.isEmpty()) handler.removeCallbacks(transferExpiry);
       updateBackgroundPolicy();
+      if (transfers.isEmpty()) android.util.Log.i("PulseBand", "Sync protection completed");
       promise.resolve(null);
     });
   }
@@ -260,8 +285,9 @@ final class BandConnectionManager {
   }
 
   private boolean wantsBackground() {
-    return hasAccount() && (widgetRefresh.active() || (!explicitStop && preferences.autoReconnect()
-        && BandConnectionPolicy.retain(preferences.callAlerts(), workoutActive, foreground, pending != null || !transfers.isEmpty())));
+    return hasAccount() && (widgetRefresh.active() || (!explicitStop
+        && (!transfers.isEmpty() || (preferences.autoReconnect()
+        && BandConnectionPolicy.retain(preferences.callAlerts(), workoutActive, !foreground && pending != null)))));
   }
 
   private boolean bluetoothEnabled() {
@@ -1202,6 +1228,7 @@ final class BandConnectionManager {
     Promise p = pending;
     pending = null;
     handler.removeCallbacks(timeout);
+    syncProgress();
     p.resolve(value);
     updateBackgroundPolicy();
     drainAlerts();
@@ -2074,6 +2101,7 @@ final class BandConnectionManager {
 
     void progress(String kind, int value) {
       if (!current()) return;
+      syncProgress();
       WritableMap data = Arguments.createMap();
       data.putString("kind", kind);
       data.putInt("progress", Math.max(0, Math.min(100, value)));
@@ -2261,6 +2289,7 @@ final class BandConnectionManager {
                           int percent = Math.max(0, Math.min(100, Math.round(value * 100)));
                           if (percent <= lastProgress[0]) return;
                           lastProgress[0] = percent;
+                          syncProgress();
                           WritableMap m = Arguments.createMap();
                           m.putInt("progress", percent);
                           emit("sleepProgress", m);
@@ -3109,6 +3138,7 @@ final class BandConnectionManager {
   void onHostResume() {
     handler.post(() -> {
       foreground = true;
+      android.util.Log.i("PulseBand", "App foreground: connected=" + ready + " syncing=" + !transfers.isEmpty());
       if (userStartedWorkout && workoutActive && !"PAUSED".equals(workoutLastRunState)) {
         workoutHeartAttempts = 0;
         handler.removeCallbacks(workoutTelemetryPoll);
@@ -3119,7 +3149,11 @@ final class BandConnectionManager {
       retryAttempt = 0;
       registerCallReceiver();
       if (preferences.callAlerts() && preferences.autoReconnect() && hasAccount()) BandCompanionSetup.observeIfAssociated(context);
-      resumeConnection();
+      updateBackgroundPolicy();
+      if (canReconnect() && BandConnectionPolicy.foregroundReconnect(ready, pending != null, scanning, disconnecting)) {
+        cancelRetry();
+        reconnectRememberedBand(silentPromise());
+      } else scheduleReconnect();
     });
   }
 
@@ -3129,14 +3163,13 @@ final class BandConnectionManager {
       handler.removeCallbacks(workoutTelemetryPoll);
       if (workoutHeartActive) { workoutHeartActive = false; stopHeartInternal(null, true); }
       stopScan();
-      if (!userStartedWorkout) {
+      boolean transferring = !transfers.isEmpty() || (pending != null && !features.isMeasuring());
+      android.util.Log.i("PulseBand", "App background: transfer=" + transferring + " service=" + serviceRequested);
+      if (BandConnectionPolicy.stopSensorsOnPause(userStartedWorkout, transferring)) {
         stopHeartInternal(null, true);
         stopLocationWatchInternal();
-        if (ready && initialized) {
-          features.stopSportModel(workoutSport, code -> {});
-        }
       }
-      if (features.isMeasuring()) {
+      if (features.isMeasuring() && !transferring) {
         features.stop(code -> {});
         reset("Measurement interrupted in background");
       }
@@ -3147,9 +3180,6 @@ final class BandConnectionManager {
   void onHostDestroy() {
     handler.post(() -> {
       stopLocationWatchInternal();
-      if (!userStartedWorkout) {
-        stopHeartInternal(null, true);
-      }
       onHostPause();
     });
   }

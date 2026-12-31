@@ -1,0 +1,22 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand __tests__/App.test.tsx __tests__/valdusSync.test.tsx __tests__/healthSync.test.ts __tests__/connectionAttempt.test.ts __tests__/BandStatusCard.test.tsx __tests__/WorkoutActivityPanel.test.tsx __tests__/WorkoutPicker.test.tsx
+
+jest-haste-map: Haste module naming collision: WeaveBand
+  The following files share their name; please adjust your hasteImpl:
+    * <rootDir>\package.json
+    * <rootDir>\.tooling\wellness-baseline\package.json
+
+PASS __tests__/App.test.tsx (8.68 s)
+PASS __tests__/valdusSync.test.tsx
+PASS __tests__/BandStatusCard.test.tsx
+PASS __tests__/healthSync.test.ts
+PASS __tests__/WorkoutPicker.test.tsx
+PASS __tests__/WorkoutActivityPanel.test.tsx
+PASS __tests__/connectionAttempt.test.ts
+
+Test Suites: 7 passed, 7 total
+Tests:       111 passed, 111 total
+Snapshots:   0 total
+Time:        10.337 s
+Ran all test suites matching /__tests__\\App.test.tsx|__tests__\\valdusSync.test.tsx|__tests__\\healthSync.test.ts|__tests__\\connectionAttempt.test.ts|__tests__\\BandStatusCard.test.tsx|__tests__\\WorkoutActivityPanel.test.tsx|__tests__\\WorkoutPicker.test.tsx/i.

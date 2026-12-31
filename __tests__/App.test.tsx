@@ -102,6 +102,121 @@ test('a background connection event does not start a history sync', async () => 
   }
 });
 
+test('locking and unlocking during sync preserves one transfer and does not restart history reads', async () => {
+  const previous = AppState.currentState;
+  const callbacks: Array<(state: 'active' | 'background') => void> = [];
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((_type, callback) => {
+      callbacks.push(callback);
+      return { remove: jest.fn() };
+    });
+  let nextToken = 0;
+  NativeModules.Band.beginBackgroundTransfer = jest.fn(async () => ++nextToken);
+  NativeModules.Band.endBackgroundTransfer = jest.fn(async () => {});
+  let finish!: (value: object) => void;
+  NativeModules.Band.readActivity.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+  try {
+    await act(async () => {
+      screen.unmount();
+      screen = Renderer.create(<App />);
+    });
+    await emit({ type: 'state', state: 'connected' });
+    const starts = NativeModules.Band.beginBackgroundTransfer.mock.calls.length;
+    const reads = NativeModules.Band.readActivity.mock.calls.length;
+    const closes = NativeModules.Band.closeConnection.mock.calls.length;
+    expect(starts).toBe(1);
+    expect(
+      NativeModules.Band.beginBackgroundTransfer.mock.invocationCallOrder[0],
+    ).toBeLessThan(NativeModules.Band.readBattery.mock.invocationCallOrder[0]);
+    await act(async () => {
+      AppState.currentState = 'background';
+      callbacks.forEach(callback => callback('background'));
+      AppState.currentState = 'active';
+      callbacks.forEach(callback => callback('active'));
+    });
+    expect(NativeModules.Band.beginBackgroundTransfer).toHaveBeenCalledTimes(
+      starts,
+    );
+    expect(NativeModules.Band.readActivity).toHaveBeenCalledTimes(reads);
+    expect(NativeModules.Band.closeConnection).toHaveBeenCalledTimes(closes);
+    expect(NativeModules.Band.endBackgroundTransfer).not.toHaveBeenCalled();
+    await act(async () => {
+      finish({ steps: 1234, distance: 1, calories: 42 });
+    });
+    expect(NativeModules.Band.endBackgroundTransfer).toHaveBeenCalledWith(1);
+    expect(bandControlValue()).toContain('Connected');
+    await act(async () => {
+      AppState.currentState = 'background';
+      callbacks.forEach(callback => callback('background'));
+      AppState.currentState = 'active';
+      callbacks.forEach(callback => callback('active'));
+    });
+    expect(NativeModules.Band.beginBackgroundTransfer).toHaveBeenCalledTimes(1);
+    await emit({ type: 'state', state: 'disconnected' });
+    await emit({ type: 'state', state: 'connected' });
+    expect(NativeModules.Band.beginBackgroundTransfer).toHaveBeenCalledTimes(1);
+    await pull();
+    expect(NativeModules.Band.beginBackgroundTransfer).toHaveBeenCalledTimes(2);
+  } finally {
+    AppState.currentState = previous;
+    delete NativeModules.Band.beginBackgroundTransfer;
+    delete NativeModules.Band.endBackgroundTransfer;
+  }
+});
+
+test('an interrupted transfer keeps cached readings and allows sync to resume', async () => {
+  let finish!: (value: object) => void;
+  NativeModules.Band.readActivity.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+  await emit({ type: 'state', state: 'connected' });
+  await emit({
+    type: 'syncInterrupted',
+    message:
+      'Sync paused after its background time limit. Saved readings were kept.',
+  });
+  expect(bandControlValue()).toContain('Sync needs attention');
+  await act(async () => {
+    finish({ steps: 9999, distance: 9, calories: 900 });
+  });
+  expect(text()).not.toContain('9,999');
+  await pull();
+  expect(bandControlValue()).toContain('Connected');
+  expect(text()).toContain('1,234');
+});
+
+test('the connection lease is handed to sync without a release gap', async () => {
+  let next = 0;
+  NativeModules.Band.beginBackgroundTransfer = jest.fn(async () => ++next);
+  NativeModules.Band.endBackgroundTransfer = jest.fn(async () => {});
+  try {
+    await selectNearbyBand();
+    await press('Connect to Nearby band');
+    const beginOrder =
+      NativeModules.Band.beginBackgroundTransfer.mock.invocationCallOrder;
+    const ends = NativeModules.Band.endBackgroundTransfer.mock.calls;
+    const connectionEnd = ends.findIndex((args: number[]) => args[0] === 1);
+    expect(beginOrder).toHaveLength(2);
+    expect(beginOrder[1]).toBeLessThan(
+      NativeModules.Band.endBackgroundTransfer.mock.invocationCallOrder[
+        connectionEnd
+      ],
+    );
+  } finally {
+    delete NativeModules.Band.beginBackgroundTransfer;
+    delete NativeModules.Band.endBackgroundTransfer;
+  }
+});
+
 test('restores cached backend scores before the network responds and then saves the fresh scores', async () => {
   const cloud = require('../cloudSync');
   const device = 'AA:BB:CC:DD:EE:FF';

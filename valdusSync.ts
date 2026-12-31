@@ -330,6 +330,26 @@ function deduplicateSessionsClient(
   return deduped;
 }
 
+export function rawHistoryDays(
+  lastSyncedIso: string | null,
+  nowMs: number,
+  requested?: number,
+): number {
+  if (requested !== undefined && Number.isFinite(requested))
+    return Math.max(1, Math.min(7, Math.floor(requested)));
+  const previousMs = lastSyncedIso ? Date.parse(lastSyncedIso) : NaN;
+  if (!Number.isFinite(previousMs) || previousMs > nowMs) return 3;
+  const day = (ms: number) => {
+    const date = new Date(ms);
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  };
+  // Keep yesterday for late-arriving overnight sleep and health records.
+  return Math.max(
+    2,
+    Math.min(7, Math.round((day(nowMs) - day(previousMs)) / 86400000) + 2),
+  );
+}
+
 export async function runSequentialValdusSync(
   bridge: ValdusNativeBridge,
   options: {
@@ -378,7 +398,10 @@ export async function runSequentialValdusSync(
   // History reads must not change the user's monitoring settings or stop sensors.
 
   // 3. Extract raw 5-minute origin blocks and sleep stage intervals sequentially
-  const days = Math.max(1, Math.min(7, options.days ?? 3));
+  const lastSyncedIso =
+    (await bridge.getLastSyncedTimestamp?.(options.deviceId)) ?? null;
+  check();
+  const days = rawHistoryDays(lastSyncedIso, nowMs, options.days);
   progress(10, 'Reading health history');
   const rawOrigin = await bridge.syncRawOriginData(days);
   progress(45, 'Reading sleep history');
@@ -405,9 +428,6 @@ export async function runSequentialValdusSync(
   }
 
   // 5. Filter out records older than locally persisted lastSyncedTimestamp
-  const lastSyncedIso =
-    (await bridge.getLastSyncedTimestamp?.(options.deviceId)) ?? null;
-  check();
   const lastSyncedMs = lastSyncedIso ? Date.parse(lastSyncedIso) : NaN;
   let withheldTimeRecords = 0;
   const recordedTime = (iso: string): number | undefined => {

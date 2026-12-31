@@ -1,0 +1,4 @@
+Sync lease passed: progress renewal, idle expiry, absolute budget, handoff and stale completion.
+Connection policy passed: proactive sync protection, safe screen lock, finite retries, no idle retention.
+Widget refresh policy passed: no overlap, cooldown, stale callbacks, single completion, finite deadline.
+Band scan names passed: configured nicknames, fresh advertisements, Unicode, malformed data and fallback.

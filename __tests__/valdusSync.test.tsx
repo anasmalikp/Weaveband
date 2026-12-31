@@ -2,6 +2,7 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import {
   detectValdusModel,
+  rawHistoryDays,
   runSequentialValdusSync,
   type DashboardResponse,
   type ValdusNativeBridge,
@@ -10,6 +11,44 @@ import WellnessCard from '../WellnessCard';
 import WellnessDetails from '../WellnessDetails';
 import { darkColors } from '../theme';
 import { isDashboardResponse } from '../wellnessCache';
+
+test('raw history window follows the successful checkpoint with overnight overlap and a seven-day cap', () => {
+  const now = new Date('2026-12-10T12:00:00').getTime();
+  const iso = (date: string) => new Date(date).toISOString();
+  expect(rawHistoryDays(null, now)).toBe(3);
+  expect(rawHistoryDays('invalid', now)).toBe(3);
+  expect(rawHistoryDays(iso('2026-12-11T12:00:00'), now)).toBe(3);
+  expect(rawHistoryDays(iso('2026-12-10T08:00:00'), now)).toBe(2);
+  expect(rawHistoryDays(iso('2026-12-08T12:00:00'), now)).toBe(4);
+  expect(rawHistoryDays(iso('2026-11-01T12:00:00'), now)).toBe(7);
+  expect(rawHistoryDays(iso('2026-12-10T08:00:00'), now, 5)).toBe(5);
+});
+
+test('reads the successful checkpoint before selecting a smaller BLE history window', async () => {
+  const checkpoint = new Date('2026-12-10T08:00:00').toISOString();
+  const readCheckpoint = jest.fn(async () => checkpoint);
+  const origin = jest.fn(async (_days: number) => []);
+  const sleep = jest.fn(async (_days: number) => []);
+  await runSequentialValdusSync(
+    {
+      authenticateAndGetCapabilities: async () => ({}),
+      enableContinuousTracking: async () => ({}),
+      syncRawOriginData: origin,
+      syncRawSleepData: sleep,
+      getLastSyncedTimestamp: readCheckpoint,
+    },
+    {
+      deviceId: 'AA:BB:CC:DD:EE:FF',
+      now: () => new Date('2026-12-10T12:00:00').getTime(),
+      upload: async () => {},
+    },
+  );
+  expect(origin).toHaveBeenCalledWith(2);
+  expect(sleep).toHaveBeenCalledWith(2);
+  expect(readCheckpoint.mock.invocationCallOrder[0]).toBeLessThan(
+    origin.mock.invocationCallOrder[0],
+  );
+});
 
 test('detectValdusModel distinguishes Vitro, Vigor, and Vanta by name and capabilities', () => {
   expect(

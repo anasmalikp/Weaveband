@@ -139,6 +139,7 @@ type Activity = {
 type BandEvent =
   | ({ type: 'bandStatus' } & ReportedBandStatus)
   | { type: 'featureProgress'; kind: string; progress: number }
+  | { type: 'syncInterrupted'; message: string }
   | {
       type: 'sleepProgress';
       progress: number;
@@ -325,7 +326,10 @@ function Dashboard() {
   const reconnecting = useRef(false);
   const startupReconnectKey = useRef<string | undefined>(undefined);
   const preferenceRequest = useRef(0);
-  const initialReadRef = useRef<() => Promise<void>>(async () => {});
+  const initialReadRef = useRef<(force?: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const completedSyncAt = useRef(new Map<string, number>());
   const reconnectRef = useRef<(manual?: boolean) => Promise<void>>(
     async () => {},
   );
@@ -897,6 +901,19 @@ function Dashboard() {
       )
         return;
       if (event.type === 'bandStatus') setReportedBandStatus(event);
+      if (event.type === 'syncInterrupted') {
+        session.current++;
+        preferenceRequest.current++;
+        activeConnection.current?.cancel();
+        syncController.current?.cancel(event.message);
+        initialFlight.current = undefined;
+        requestQueue.current = Promise.resolve();
+        foregroundRequests.current = 0;
+        pulling.current = false;
+        setBusy(false);
+        setRefreshing(false);
+        setSyncStatus({ phase: 'error', message: event.message });
+      }
       if (event.type === 'featureProgress' || event.type === 'sleepProgress') {
         if (syncSegment.current === 'basic')
           syncController.current?.reportProgress(event.progress);
@@ -958,7 +975,7 @@ function Dashboard() {
                 token === session.current &&
                 connectedRef.current
               )
-                initialReadRef.current().catch(() => {});
+                initialReadRef.current(false).catch(() => {});
             })
             .catch(() => {});
         }
@@ -971,7 +988,13 @@ function Dashboard() {
           }
           activeConnection.current?.cancel();
           setConnectionStage(undefined);
+          const previousSyncPhase = currentSyncPhase.current;
           syncController.current?.cancel();
+          if (previousSyncPhase === 'success' || previousSyncPhase === 'idle')
+            setSyncStatus({
+              phase: 'idle',
+              message: 'Saved readings are available offline.',
+            });
           if (!selectingBand.current) session.current++;
           requestQueue.current = Promise.resolve();
           foregroundRequests.current = 0;
@@ -1038,7 +1061,8 @@ function Dashboard() {
         !band.nativeReconnectManaged
       )
         reconnectRef.current().catch(() => {});
-      else if (connectedRef.current) initialReadRef.current().catch(() => {});
+      else if (connectedRef.current)
+        initialReadRef.current(false).catch(() => {});
     });
     restoreRef
       .current()
@@ -1046,7 +1070,7 @@ function Dashboard() {
         if (saved?.connected && mounted.current) {
           connectedRef.current = true;
           setState('connected');
-          initialReadRef.current().catch(() => {});
+          initialReadRef.current(false).catch(() => {});
         }
       })
       .catch(() => {});
@@ -1210,7 +1234,7 @@ function Dashboard() {
       }
     }
   }
-  initialReadRef.current = () => {
+  initialReadRef.current = (force = true) => {
     if (
       AppState.currentState === 'background' ||
       AppState.currentState === 'inactive' ||
@@ -1235,6 +1259,19 @@ function Dashboard() {
     const existing = initialFlight.current;
     if (existing?.token === token && existing.address === address)
       return existing.promise;
+    const owner = accountRef.current;
+    const historyScope = `${owner?.backendUrl}:${
+      owner?.user.id
+    }:${address?.toLowerCase()}`;
+    const completedAt = completedSyncAt.current.get(historyScope);
+    if (
+      !force &&
+      currentSyncPhase.current !== 'error' &&
+      completedAt !== undefined &&
+      Date.now() >= completedAt &&
+      Date.now() - completedAt < 300_000
+    )
+      return Promise.resolve();
     const current = () =>
       mounted.current &&
       token === session.current &&
@@ -1244,6 +1281,8 @@ function Dashboard() {
       let transfer: number | null = null;
       let withheldTimeRecords = 0;
       try {
+        transfer = (await band.beginBackgroundTransfer?.()) ?? null;
+        if (!current()) return;
         if (!syncController.current) await restoreRef.current();
         await historyRestore.current;
         if (current()) {
@@ -1262,8 +1301,6 @@ function Dashboard() {
               if (current()) setReportedBandStatus(status);
             })
             .catch(() => {});
-          transfer = (await band.beginBackgroundTransfer?.()) ?? null;
-          if (!current()) return;
           await band
             .refreshBandStatus?.()
             .then(status => {
@@ -1341,7 +1378,8 @@ function Dashboard() {
             });
             await refreshWellness();
           }
-          if (current())
+          if (current()) {
+            completedSyncAt.current.set(historyScope, Date.now());
             setSyncStatus({
               phase: 'success',
               progress: 100,
@@ -1349,6 +1387,7 @@ function Dashboard() {
                 ? `Sync finished. ${withheldTimeRecords} recordings have an incorrect date or time and were not uploaded.`
                 : 'Your band is up to date.',
             });
+          }
         }
       } catch (failure) {
         if (current())
@@ -1604,6 +1643,8 @@ function Dashboard() {
     blockedSyncAddressesRef.current.delete(device.address);
     let authenticated = false;
     let succeeded = false;
+    let connectionTransfer: number | null = null;
+    let syncAfterConnect: Promise<void> | undefined;
     try {
       await attempt.run(async () => {
         if (manual) await permissions();
@@ -1630,6 +1671,15 @@ function Dashboard() {
           stage: 'Preparing',
           message: 'Loading saved band data…',
         });
+        const acquired = (await band.beginBackgroundTransfer?.()) ?? null;
+        try {
+          attempt.check();
+        } catch (failure) {
+          if (acquired !== null)
+            band.endBackgroundTransfer?.(acquired).catch(() => {});
+          throw failure;
+        }
+        connectionTransfer = acquired;
         const restored = await restoreRef.current();
         attempt.check();
         if (!current()) return;
@@ -1670,9 +1720,13 @@ function Dashboard() {
           foregroundRequests.current = 0;
         }
       }
+      // Start the sync lease before ending the connection/restoration lease.
+      if (succeeded && current() && connectedRef.current)
+        syncAfterConnect = initialReadRef.current(manual);
+      if (connectionTransfer !== null)
+        await band.endBackgroundTransfer?.(connectionTransfer).catch(() => {});
     }
-    if (succeeded && current() && connectedRef.current)
-      await initialReadRef.current();
+    await syncAfterConnect;
   }
   const retryConnection = () => {
     const last = lastConnection.current;
