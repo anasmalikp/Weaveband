@@ -1,0 +1,42 @@
+▶ durable score pipeline with real MongoDB
+  ✔ 8000-record backlog matches fresh calculation and repeat reads do not scan raw history (2572.7917ms)
+  ✔ late data invalidates historical scores and rebuilds only touched UTC partitions (2575.5081ms)
+  ✔ new uploads during computation fence old results and retries publish the latest revision (2525.0088ms)
+  ✔ profiles, firmware, timezone, dates and formats have distinct valid caches (3951.105ms)
+[Scoring] job deferred; calculation-or-storage-failure
+  ✔ expired worker/write leases recover and calculation failure remains queued (798.9145ms)
+{"scenario":"synthetic-20-users","inputRecords":2400,"elapsedMs":1104,"cachedRequests":200,"cachedRequestsElapsedMs":119}
+  ✔ 20 concurrent users, coalesced uploads and two competing workers remain isolated (1113.9992ms)
+  ✖ authenticated API: concurrent uploads, retries, workout edits, profile invalidation and score reads (1200.6106ms)
+  ✔ purge removes derived health data; a pending job cannot recreate scores (8.3007ms)
+✖ durable score pipeline with real MongoDB (15321.3833ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 7
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15633.0493
+
+✖ failing tests:
+
+test at test\score-jobs.integration.test.js:148:11
+✖ authenticated API: concurrent uploads, retries, workout edits, profile invalidation and score reads (1200.6106ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  1 !== 0
+  
+      at TestContext.<anonymous> (D:\Projects\FitnessBand\.worktrees\normalized-sleep-upload\test\score-jobs.integration.test.js:192:14)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async TestContext.<anonymous> (D:\Projects\FitnessBand\.worktrees\normalized-sleep-upload\test\score-jobs.integration.test.js:148:3)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
