@@ -19,9 +19,9 @@ The five previous mobile failures came from stale date/individual-reading and si
 
 ## Live checks
 
-The known Render endpoint returned 200 for health/version, 401 for unauthenticated profile/band/score requests, and 204 for the browser CORS preflight. No production health records, credentials or screenshots were read.
+The live Render endpoint now reports release `675a46251974bd6b08c4ef44d4312f5743a582b6`. It returned 200 for health/version, 401 for unauthenticated profile/band/score requests, and 204 for the browser CORS preflight. No production health records, credentials or screenshots were read.
 
-The previous website URL `https://weaveband-backend.vercel.app/` returned HTTP 404. The current deployed frontend URL has been requested for live verification. The company's current backend URL was also requested because the known endpoint initially still served the preceding release after the company push.
+The previous website URL `https://weaveband-backend.vercel.app/` returned HTTP 404. The current deployed frontend URL has been requested for live verification. The known Render endpoint has since switched to the published release and passed its post-deployment smoke checks.
 
 ## Original local backend edits
 

@@ -1,0 +1,6 @@
+{
+  "backendUrl": "https://weaveband-backend.onrender.com",
+  "release": "675a46251974bd6b08c4ef44d4312f5743a582b6",
+  "healthStatus": 200,
+  "unauthenticatedScoreStatus": 401
+}
