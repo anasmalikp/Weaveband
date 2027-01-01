@@ -1,0 +1,50 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand
+
+PASS __tests__/App.test.tsx (9.092 s)
+PASS __tests__/DeviceFeatures.test.tsx
+PASS __tests__/valdusSync.test.tsx
+PASS __tests__/useWorkouts.test.tsx
+PASS __tests__/workouts.test.ts
+PASS __tests__/BandStatusCard.test.tsx
+PASS __tests__/healthSync.test.ts
+PASS __tests__/rawUploadSync.test.ts
+PASS __tests__/useEcg.test.tsx
+PASS __tests__/WorkoutPicker.test.tsx
+PASS __tests__/HeartHistoryCard.test.tsx
+PASS __tests__/sharedHistory.test.ts
+PASS __tests__/insights.test.ts
+PASS __tests__/wellnessCache.test.ts
+PASS __tests__/AutomaticHeart.test.tsx
+PASS __tests__/sleep.test.ts
+PASS __tests__/WorkoutActivityPanel.test.tsx
+PASS __tests__/UiGraphics.test.tsx
+PASS __tests__/EcgScreen.test.tsx
+PASS __tests__/wellnessSync.test.ts
+PASS __tests__/StepValidation.test.tsx
+PASS __tests__/FluidMotion.test.tsx
+PASS __tests__/health.test.ts
+PASS __tests__/liveActivity.test.ts
+PASS __tests__/wellnessProtocol.test.ts
+PASS __tests__/stepValidationData.test.ts
+PASS __tests__/connectionAttempt.test.ts
+PASS __tests__/veepooRawDebug.test.tsx
+PASS __tests__/SleepPresentation.test.tsx
+PASS __tests__/battery.test.ts
+PASS __tests__/savedSettings.test.ts
+PASS __tests__/heartHistory.test.ts
+PASS __tests__/backendMigration.test.ts
+PASS __tests__/WorkoutRoute.test.tsx
+PASS __tests__/heartRate.test.ts
+PASS __tests__/autoDetect.test.ts
+PASS __tests__/ecg.test.ts
+PASS __tests__/apiErrors.test.ts
+PASS __tests__/bandName.test.ts
+PASS __tests__/appVersion.test.ts
+
+Test Suites: 40 passed, 40 total
+Tests:       324 passed, 324 total
+Snapshots:   0 total
+Time:        15.435 s
+Ran all test suites.

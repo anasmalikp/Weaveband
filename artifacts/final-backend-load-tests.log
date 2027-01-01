@@ -1,0 +1,24 @@
+▶ durable score pipeline with real MongoDB
+  ✔ 8000-record backlog matches fresh calculation and repeat reads do not scan raw history (1843.0149ms)
+  ✔ late data invalidates historical scores and rebuilds only touched UTC partitions (1822.5318ms)
+  ✔ two workers claim one job once and completed summaries avoid another raw-history read (520.6731ms)
+  ✔ an incomplete summary partition is rebuilt before publication (592.932ms)
+  ✔ new uploads during computation fence old results and retries publish the latest revision (1788.5446ms)
+  ✔ profiles, firmware, timezone, dates and formats have distinct valid caches (2572.3925ms)
+[Scoring] job deferred; calculation-or-storage-failure
+  ✔ expired worker/write leases recover and calculation failure remains queued (507.677ms)
+  ✔ the background loop completes a cold request and unchanged cache hits perform no writes (228.3521ms)
+{"scenario":"synthetic-20-users","inputRecords":160000,"elapsedMs":27354,"cachedRequests":200,"cachedRequestsElapsedMs":122,"processRssMiB":347}
+  ✔ 20 concurrent users, coalesced uploads and two competing workers remain isolated (27355.5683ms)
+{"scenario":"authenticated-api-20-users","uploads":40,"inputRecords":500,"replayDuplicates":0,"elapsedMs":19913}
+  ✔ authenticated API: concurrent uploads, retries, workout edits, profile invalidation and score reads (20003.6198ms)
+  ✔ purge removes derived health data; a pending job cannot recreate scores (6.1027ms)
+✔ durable score pipeline with real MongoDB (57711.2165ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 57994.7042

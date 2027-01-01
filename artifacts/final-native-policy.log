@@ -1,0 +1,5 @@
+Shared sleep decoding passed: SDK codes, duration, gaps, clipping and no invented stages.
+Sync lease passed: foreground exemption, background-only budget, unlock, progress renewal, idle expiry, handoff and stale completion.
+Connection policy passed: proactive sync protection, safe screen lock, finite retries, no idle retention.
+Widget refresh policy passed: no overlap, cooldown, stale callbacks, single completion, finite deadline.
+Band scan names passed: configured nicknames, fresh advertisements, Unicode, malformed data and fallback.

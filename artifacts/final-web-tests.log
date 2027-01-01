@@ -1,0 +1,15 @@
+
+> weaveband-web@1.0.0 test
+> node --test test/*.test.js
+
+✔ missing readings stay distinct from measured zero (9.8531ms)
+✔ heart timeline excludes unusable samples and sorts without mutating input (0.4192ms)
+✔ APK downloads require an HTTPS APK asset (10.1152ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 73.4842

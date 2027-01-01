@@ -1,0 +1,51 @@
+
+> weaveband_backend@1.0.0 test
+> node --test test/*.test.js
+
+✔ validateRawSyncPayload accepts sportSessions and deduplicates by startTime (1.6098ms)
+✔ detectAutoWorkouts groups >=15m elevated HR originBlocks, classifies activity, and computes strain (0.4933ms)
+✔ detectAutoWorkouts skips windows covered by manual or readSportModelOrigin workouts and short <15m runs (0.2126ms)
+✔ daily rollup uses the requested IANA zone rather than UTC midnight (10.5334ms)
+✔ sparse or spot HR alone cannot be called continuous stress monitoring (1.2207ms)
+✔ skin temperature requires a known site and uses a rolling median (3.125ms)
+✔ cache context hashing is order-independent and sensitive to scoring inputs (1.5912ms)
+✔ active writes, revisions and contexts prevent stale cache hits (0.4813ms)
+✔ daily scoring inputs exactly match direct engine calculations across time zones (65.4296ms)
+✔ normalized sleep totals survive without fabricated stage timestamps or index-to-ms HRV conversion (0.5284ms)
+﹣ durable score pipeline with real MongoDB (0.3625ms) # SKIP
+✔ versioned wellness sleep records never enter the raw deviceModel validator (1.8745ms)
+✔ empty sleep arrays and invalid normalized manifests retain the normalized contract (0.2455ms)
+✔ all existing raw model payloads keep their raw validation path (16.8742ms)
+✔ mixed formats are rejected instead of silently losing raw or normalized records (0.2203ms)
+✔ the paired-device POST handler acknowledges a normalized HR plus sleep batch (546.8025ms)
+✔ workout steps do not get added a second time to daily step totals (175.0102ms)
+✔ full-sensor watch uses all four readiness components and a preceding 14-day baseline (88.2963ms)
+✔ HR and basic-sleep band proportionally reweights RHR and sleep (79.5771ms)
+✔ steps and basic-sleep band works without optical sensors (50.0726ms)
+✔ fewer than three baseline days retains preliminary scores and calibrating status (13.5576ms)
+✔ current-day improvements cannot contaminate the personal baseline (151.8832ms)
+✔ artifacts and duplicate packets cannot inflate scores or counts (151.0088ms)
+✔ vendor HRV index never becomes RMSSD, absent movement never becomes stationary (70.0115ms)
+✔ missing data removes supported components rather than assigning zero (0.2961ms)
+✔ sustained oxygen drops require sufficient consecutive observations (136.9108ms)
+✔ BP expiry is exactly 28 days and is never assumed without confirmation (69.5965ms)
+✔ batch identities include stream and UTC time; invalid dates, units and future records are rejected (0.3613ms)
+✔ validateRawSyncPayload deduplicates originBlocks and sleepIntervals and ignores vendor scores (1.7966ms)
+✔ 30-day EWMA rolling baseline updates without today contamination (63.72ms)
+✔ buildDashboardResponse produces exact Part 1 contract for Vitro/Vanta and Vigor (208.6421ms)
+✔ illnessAlert triggers and penalizes recovery on skin temp spike or SpO2 drop (49.8126ms)
+✔ multi-session day deduplicates >80% overlaps, computes in-session efficiency, and inserts inter-session gap (1.4253ms)
+✔ missing current readings never reuse old recovery or report zero strain as measured (64.0423ms)
+✔ replaying the same history does not apply its baseline twice (138.0858ms)
+✔ sleep gaps reduce efficiency and overlapping stages do not inflate duration (0.327ms)
+✔ workout and origin HR share one time span, without a minimum per-sample duration (0.7173ms)
+✔ today activity changes tonight recommendation but not last night performance (128.8837ms)
+✔ dense adjacent HR samples cover each second once, matching a continuous workout (38.2029ms)
+ℹ tests 39
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 1078.1

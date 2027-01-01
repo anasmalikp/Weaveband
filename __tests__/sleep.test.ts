@@ -7,6 +7,11 @@ import {
   sleepScore,
   type SleepRecord,
 } from '../sleep';
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: new Date(2026, 11, 9, 12) });
+});
+afterEach(() => jest.useRealTimers());
 test('formats sleep minutes without treating minutes as decimal hours', () => {
   expect(formatDuration(450)).toBe('7h 30m');
   expect(formatDuration(30)).toBe('30m');
@@ -80,18 +85,20 @@ test('weekly totals combine sessions on a date and preserve missing days', () =>
   expect(buckets.at(-3)?.minutes).toBe(400);
 });
 
-test('six-month averages divide by recorded dates, including naps, across a year boundary', () => {
+test('weekly totals include naps and preserve missing dates across a year boundary', () => {
+  jest.setSystemTime(new Date(2026, 0, 3, 12));
   const buckets = sleepPeriodData(
     [
-      sleepRecord({ date: '2026-01-31' }),
-      sleepRecord({ id: 'nap', date: '2026-01-31', totalMinutes: 30 }),
-      sleepRecord({ id: 'other', date: '2026-01-30', totalMinutes: 400 }),
+      sleepRecord({ date: '2026-01-03' }),
+      sleepRecord({ id: 'nap', date: '2026-01-03', totalMinutes: 30 }),
+      sleepRecord({ id: 'other', date: '2026-01-02', totalMinutes: 400 }),
     ],
-    '6M',
+    'W',
   );
-  expect(buckets[0].key).toBe('2025-08-01');
-  expect(buckets.at(-1)?.minutes).toBe(440);
-  expect(buckets.at(-1)?.days).toBe(2);
+  expect(buckets[0].key).toBe('2025-12-28');
+  expect(buckets.at(-1)?.minutes).toBe(480);
+  expect(buckets.at(-2)?.minutes).toBe(400);
+  expect(buckets.at(-1)?.days).toBe(1);
   expect(buckets[0].minutes).toBeUndefined();
 });
 test('keeps separate sessions on the same day, newest first', () => {

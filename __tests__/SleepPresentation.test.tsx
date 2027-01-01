@@ -5,13 +5,18 @@ import SleepPresentation from '../SleepPresentation';
 import { darkColors } from '../theme';
 import type { SleepReport } from '../sleep';
 
+const today = new Date();
+const todayKey = `${today.getFullYear()}-${String(
+  today.getMonth() + 1,
+).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
 const report: SleepReport = {
   days: 7,
   truncated: false,
   records: [
     {
       id: 'night',
-      date: '2026-12-09',
+      date: todayKey,
       dayOffset: 0,
       start: '23:00',
       end: '07:00',
