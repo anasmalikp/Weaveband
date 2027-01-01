@@ -7,10 +7,7 @@ import {
   type BiometricBatch,
   type WellnessResponse,
 } from './wellnessProtocol';
-import type {
-  DashboardResponse,
-  RawSyncUploadPayload,
-} from './valdusSync';
+import type { DashboardResponse, RawSyncUploadPayload } from './valdusSync';
 
 export type UserProfile = {
   height?: number;
@@ -143,9 +140,30 @@ async function requestJson<T>(
     data = {};
   }
   if (!response.ok) {
+    const detail =
+      typeof data.detail === 'string'
+        ? data.detail
+        : Array.isArray(data.detail)
+        ? data.detail
+            .slice(0, 3)
+            .map(item =>
+              item &&
+              typeof item === 'object' &&
+              'msg' in item &&
+              typeof item.msg === 'string'
+                ? item.msg
+                : '',
+            )
+            .filter(Boolean)
+            .join('; ')
+        : '';
     throw new ApiError(
       typeof data.error === 'string' && data.error
         ? data.error
+        : typeof data.message === 'string' && data.message
+        ? data.message
+        : detail
+        ? detail
         : `Server error (${response.status})`,
       response.status,
     );

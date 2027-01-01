@@ -1,24 +1,47 @@
 import type { RawSyncUploadPayload } from './valdusSync';
-import type { UploadStatus } from './wellnessSync';
+import {
+  uploadErrorText,
+  uploadFailureMetadata,
+  type UploadStatus,
+} from './wellnessSync';
+
+export type UploadOverview = {
+  state: UploadStatus['state'];
+  message: string;
+  records: UploadStatus;
+  batches: UploadStatus;
+};
 
 export function combinedUploadStatus(
   first: UploadStatus,
   second: UploadStatus,
-): UploadStatus {
-  const pending = first.pending + second.pending;
+): UploadOverview {
+  const queues = { records: second, batches: first };
   const states = [first.state, second.state];
   if (states.includes('uploading'))
-    return { state: 'uploading', pending, message: 'Uploading saved history' };
+    return {
+      ...queues,
+      state: 'uploading',
+      message: 'Uploading saved history',
+    };
   if (states.includes('saving'))
-    return { state: 'saving', pending, message: 'Saving upload on phone' };
+    return { ...queues, state: 'saving', message: 'Saving upload on phone' };
   if (states.includes('error'))
-    return { state: 'error', pending, message: 'Upload needs attention' };
+    return {
+      ...queues,
+      state: 'error',
+      message:
+        second.state === 'error'
+          ? 'Wellness records need attention'
+          : 'History upload needs attention',
+    };
   if (states.includes('offline'))
-    return { state: 'offline', pending, message: 'Upload pending' };
+    return { ...queues, state: 'offline', message: 'Upload pending' };
   return {
     state: 'idle',
-    pending,
-    message: pending ? 'Upload queued' : 'Uploads up to date',
+    ...queues,
+    message:
+      first.pending || second.pending ? 'Upload queued' : 'Uploads up to date',
   };
 }
 
@@ -49,9 +72,18 @@ export class RawUploadSync {
       synced?: (device: string) => void;
     },
   ) {}
-  private status(state: UploadStatus['state'], message: string) {
+  private status(
+    state: UploadStatus['state'],
+    message: string,
+    error?: unknown,
+  ) {
     if (!this.stopped)
-      this.options.status({ state, message, pending: this.pending });
+      this.options.status({
+        state,
+        message,
+        pending: this.pending,
+        ...(error ? uploadFailureMetadata(error) : {}),
+      });
   }
   async enqueue(payload: RawSyncUploadPayload) {
     if (this.stopped)
@@ -139,8 +171,9 @@ export class RawUploadSync {
       this.status(
         status >= 400 && status < 500 ? 'error' : 'offline',
         status >= 400 && status < 500
-          ? 'Server rejected upload · saved on phone'
+          ? `History upload rejected (${status}). ${uploadErrorText(error)}`
           : 'Upload pending · tap Retry upload',
+        error,
       );
     } finally {
       if (!this.stopped && this.options.active())

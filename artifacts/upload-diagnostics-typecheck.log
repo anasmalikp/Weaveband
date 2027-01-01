@@ -1,0 +1,8 @@
+
+> WeaveBand@0.0.1 typecheck
+> tsc --noEmit
+
+__tests__/apiErrors.test.ts(5,23): error TS2304: Cannot find name 'global'.
+__tests__/apiErrors.test.ts(7,3): error TS2304: Cannot find name 'global'.
+__tests__/apiErrors.test.ts(15,3): error TS2304: Cannot find name 'global'.
+__tests__/apiErrors.test.ts(37,3): error TS2304: Cannot find name 'global'.

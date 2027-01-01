@@ -228,7 +228,7 @@ test('logging out during HTTP prevents acknowledgement by the disposed worker', 
   expect(rows.size).toBe(1);
 });
 
-test('upload presentation combines pending records and prioritizes actual upload activity', () => {
+test('upload presentation keeps record and batch counts separate and prioritizes upload activity', () => {
   expect(
     combinedUploadStatus(
       { state: 'idle', pending: 2, message: '' },
@@ -236,7 +236,8 @@ test('upload presentation combines pending records and prioritizes actual upload
     ),
   ).toEqual({
     state: 'uploading',
-    pending: 3,
+    records: { state: 'uploading', pending: 1, message: '' },
+    batches: { state: 'idle', pending: 2, message: '' },
     message: 'Uploading saved history',
   });
 });
@@ -261,5 +262,31 @@ test('draining multiple saved batches refreshes scores once per device', async (
   await worker.resume();
   expect(send).toHaveBeenCalledTimes(2);
   expect(synced).toHaveBeenCalledTimes(1);
+  worker.dispose();
+});
+
+test('a history-upload rejection keeps its actual HTTP code and server reason', async () => {
+  const { store } = storage();
+  await store.enqueueRawUpload('account-a', JSON.stringify(payload));
+  const status = jest.fn();
+  const worker = new RawUploadSync({
+    owner: 'account-a',
+    store,
+    status,
+    active: () => true,
+    send: async () => {
+      throw Object.assign(new Error('Pair this device before uploading.'), {
+        status: 404,
+      });
+    },
+  });
+  await worker.resume();
+  expect(status).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining(
+        '(404). Pair this device before uploading.',
+      ),
+    }),
+  );
   worker.dispose();
 });

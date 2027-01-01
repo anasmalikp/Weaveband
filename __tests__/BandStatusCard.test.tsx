@@ -8,6 +8,7 @@ import BandStatusCard, {
 } from '../BandStatusCard';
 import { lightColors } from '../theme';
 import { useFluidMotion } from '../FluidMotion';
+import { combinedUploadStatus } from '../rawUploadSync';
 jest.mock('../FluidMotion', () => ({
   ...jest.requireActual('../FluidMotion'),
   useFluidMotion: jest.fn(() => false),
@@ -97,7 +98,10 @@ test('completed band transfer shows upload independently and Retry upload invoke
       <BandStatusCard
         {...props}
         sync={{ phase: 'success', message: 'Band synced', progress: 100 }}
-        upload={{ state: 'offline', pending: 1, message: 'Upload pending' }}
+        upload={combinedUploadStatus(
+          { state: 'offline', pending: 1, message: 'Upload pending' },
+          { state: 'idle', pending: 0, message: '' },
+        )}
         retryUpload={retryUpload}
       />,
     );
@@ -113,6 +117,32 @@ test('completed band transfer shows upload independently and Retry upload invoke
   await press('Retry upload');
   expect(retryUpload).toHaveBeenCalledTimes(1);
   expect(props.refresh).not.toHaveBeenCalled();
+});
+
+test('upload errors retain the HTTP reason and label record and batch counts separately', async () => {
+  await act(async () => {
+    screen.update(
+      <BandStatusCard
+        {...props}
+        upload={combinedUploadStatus(
+          { state: 'idle', pending: 1, message: 'Upload queued' },
+          {
+            state: 'error',
+            pending: 8865,
+            message:
+              'Wellness sync needs attention (422). Invalid recording time. Saved records remain queued.',
+          },
+        )}
+      />,
+    );
+  });
+  await press('Band status');
+  expect(text()).toContain('8,865');
+  expect(text()).toContain('wellness records pending');
+  expect(text()).toContain('history');
+  expect(text()).toContain('batch');
+  expect(text()).toContain('(422). Invalid recording time.');
+  expect(text()).not.toContain('8866');
 });
 beforeEach(async () => {
   jest.clearAllMocks();

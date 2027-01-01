@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import type { Palette } from './theme';
 import type { SyncStatus } from './healthSync';
-import type { UploadStatus } from './wellnessSync';
+import type { UploadOverview } from './rawUploadSync';
 import ProgressRing from './ProgressRing';
 import { FluidNumber, useFluidMotion } from './FluidMotion';
 
@@ -73,7 +73,7 @@ export default function BandStatusCard({
   connecting?: boolean;
   connectionError?: string;
   retry?: () => void;
-  upload?: UploadStatus;
+  upload?: UploadOverview;
   retryUpload?: () => void;
   left?: number;
   top?: number;
@@ -376,12 +376,52 @@ export default function BandStatusCard({
                     style={[s.caption, { color: colors.caption }]}
                   >
                     Upload · {upload.message}
-                    {upload.pending ? ` · ${upload.pending} pending` : ''}
                   </Text>
+                  {upload.records.pending > 0 && (
+                    <Text
+                      testID="wellness-upload-count"
+                      style={[s.caption, { color: colors.caption }]}
+                    >
+                      {upload.records.pending.toLocaleString()} wellness records
+                      pending
+                    </Text>
+                  )}
+                  {upload.batches.pending > 0 && (
+                    <Text
+                      testID="history-upload-count"
+                      style={[s.caption, { color: colors.caption }]}
+                    >
+                      {upload.batches.pending.toLocaleString()} history{' '}
+                      {upload.batches.pending === 1 ? 'batch' : 'batches'}{' '}
+                      pending
+                    </Text>
+                  )}
+                  {(upload.records.state === 'error' ||
+                    upload.records.state === 'offline') && (
+                    <Text
+                      testID="wellness-upload-error"
+                      accessibilityRole="alert"
+                      style={[s.caption, { color: colors.errorText }]}
+                    >
+                      {upload.records.message}
+                    </Text>
+                  )}
+                  {(upload.batches.state === 'error' ||
+                    upload.batches.state === 'offline') && (
+                    <Text
+                      testID="history-upload-error"
+                      accessibilityRole="alert"
+                      style={[s.caption, { color: colors.errorText }]}
+                    >
+                      {upload.batches.message}
+                    </Text>
+                  )}
                   {retryUpload &&
                     (upload.state === 'offline' ||
                       upload.state === 'error' ||
-                      (upload.pending > 0 && upload.state === 'idle')) && (
+                      ((upload.records.pending > 0 ||
+                        upload.batches.pending > 0) &&
+                        upload.state === 'idle')) && (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Retry upload"

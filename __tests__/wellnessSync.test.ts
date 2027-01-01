@@ -1,5 +1,6 @@
 import {
   WellnessSync,
+  uploadFailureMetadata,
   type WellnessStore,
   type OutboxEnvelope,
 } from '../wellnessSync';
@@ -83,4 +84,35 @@ test('logout stops acknowledgements and isolates the queued account', async () =
   expect(task.store.acknowledgeWellness).not.toHaveBeenCalled();
   expect(task.rows.has('accountA')).toBe(true);
   expect(task.rows.get('accountB')).toBe('private');
+});
+
+test('plain HTTP errors retain the rejection reason and metadata without acknowledging records', async () => {
+  const task = setup();
+  task.send.mockRejectedValueOnce({
+    status: 422,
+    message: 'Invalid temperature or unverified unit.',
+  });
+  await task.sync.enqueue(body);
+  expect(task.status).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      state: 'error',
+      httpStatus: 422,
+      reason: 'temperature-contract',
+      message: expect.stringContaining(
+        'Invalid temperature or unverified unit.',
+      ),
+    }),
+  );
+  expect(task.store.acknowledgeWellness).not.toHaveBeenCalled();
+  expect(task.rows.size).toBe(1);
+  task.sync.dispose();
+});
+
+test('upload diagnostics classify errors without copying record values', () => {
+  expect(
+    uploadFailureMetadata({
+      status: 422,
+      message: 'Invalid or future recording time.',
+    }),
+  ).toEqual({ httpStatus: 422, reason: 'recording-time' });
 });

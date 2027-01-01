@@ -573,6 +573,10 @@ function Dashboard() {
         ),
       status: value => {
         if (mounted.current) setRawUploadStatus(value);
+        if (value.httpStatus)
+          console.warn(
+            `[Upload][history] HTTP ${value.httpStatus}; reason=${value.reason}`,
+          );
       },
       synced: device => {
         if (device === rememberedRef.current?.address)
@@ -678,6 +682,10 @@ function Dashboard() {
         ),
       status: value => {
         if (mounted.current) setUploadStatus(value);
+        if (value.httpStatus)
+          console.warn(
+            `[Upload][wellness] HTTP ${value.httpStatus}; reason=${value.reason}`,
+          );
       },
       synced: deviceId => {
         if (deviceId !== rememberedRef.current?.address) return;

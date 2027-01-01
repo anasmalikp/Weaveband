@@ -1,0 +1,9 @@
+App.tsx 255ms
+rawUploadSync.ts 14ms
+wellnessSync.ts 9ms
+cloudSync.ts 13ms
+BandStatusCard.tsx 19ms
+__tests__\rawUploadSync.test.ts 11ms
+__tests__\wellnessSync.test.ts 6ms
+__tests__\BandStatusCard.test.tsx 16ms
+__tests__\apiErrors.test.ts 3ms

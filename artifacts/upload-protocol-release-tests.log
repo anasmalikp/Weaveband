@@ -1,0 +1,39 @@
+
+> weaveband_backend@1.0.0 test
+> node --test test/*.test.js
+
+✔ validateRawSyncPayload accepts sportSessions and deduplicates by startTime (1.6567ms)
+✔ detectAutoWorkouts groups >=15m elevated HR originBlocks, classifies activity, and computes strain (0.4929ms)
+✔ detectAutoWorkouts skips windows covered by manual or readSportModelOrigin workouts and short <15m runs (0.1973ms)
+✔ daily rollup uses the requested IANA zone rather than UTC midnight (15.1581ms)
+✔ sparse or spot HR alone cannot be called continuous stress monitoring (1.2111ms)
+✔ skin temperature requires a known site and uses a rolling median (2.928ms)
+✔ versioned wellness sleep records never enter the raw deviceModel validator (1.9351ms)
+✔ empty sleep arrays and invalid normalized manifests retain the normalized contract (0.2466ms)
+✔ all existing raw model payloads keep their raw validation path (0.7777ms)
+✔ mixed formats are rejected instead of silently losing raw or normalized records (0.1074ms)
+✔ the paired-device POST handler acknowledges a normalized HR plus sleep batch (484.093ms)
+✔ full-sensor watch uses all four readiness components and a preceding 14-day baseline (85.8831ms)
+✔ HR and basic-sleep band proportionally reweights RHR and sleep (69.2683ms)
+✔ steps and basic-sleep band works without optical sensors (49.9473ms)
+✔ fewer than three baseline days retains preliminary scores and calibrating status (12.7062ms)
+✔ current-day improvements cannot contaminate the personal baseline (139.0786ms)
+✔ artifacts and duplicate packets cannot inflate scores or counts (138.9053ms)
+✔ vendor HRV index never becomes RMSSD, absent movement never becomes stationary (69.4016ms)
+✔ missing data removes supported components rather than assigning zero (0.2687ms)
+✔ sustained oxygen drops require sufficient consecutive observations (138.8447ms)
+✔ BP expiry is exactly 28 days and is never assumed without confirmation (69.4056ms)
+✔ batch identities include stream and UTC time; invalid dates, units and future records are rejected (0.3754ms)
+✔ validateRawSyncPayload deduplicates originBlocks and sleepIntervals and ignores vendor scores (3.1441ms)
+✔ 30-day EWMA rolling baseline updates without today contamination (52.6294ms)
+✔ buildDashboardResponse produces exact Part 1 contract for Vitro/Vanta and Vigor (139.7251ms)
+✔ illnessAlert triggers and penalizes recovery on skin temp spike or SpO2 drop (41.3733ms)
+✔ multi-session day deduplicates >80% overlaps, computes in-session efficiency, and inserts inter-session gap (0.8107ms)
+ℹ tests 27
+ℹ suites 0
+ℹ pass 27
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 845.6691

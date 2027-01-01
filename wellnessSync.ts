@@ -17,7 +17,60 @@ export type UploadStatus = {
   state: 'idle' | 'saving' | 'uploading' | 'offline' | 'error';
   pending: number;
   message: string;
+  httpStatus?: number;
+  reason?: string;
 };
+
+export function uploadErrorText(error: unknown): string {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'message' in error &&
+    typeof error.message === 'string' &&
+    error.message.trim()
+  )
+    return error.message;
+  if (typeof error === 'string' && error.trim()) return error;
+  return 'No detailed reason was provided.';
+}
+
+export function uploadFailureMetadata(
+  error: unknown,
+): Pick<UploadStatus, 'httpStatus' | 'reason'> {
+  const code =
+    error && typeof error === 'object' && 'status' in error
+      ? Number(error.status)
+      : NaN;
+  const text = uploadErrorText(error);
+  const reason = /temperature|celsius|unit.*site/i.test(text)
+    ? 'temperature-contract'
+    : /future|calendar|timestamp|recording time/i.test(text)
+    ? 'recording-time'
+    : /sleep|duration|window/i.test(text)
+    ? 'sleep-contract'
+    : /manifest|capability|versioned/i.test(text)
+    ? 'manifest-contract'
+    : /1000|rows per batch/i.test(text)
+    ? 'batch-size'
+    : /HRV|metric\/unit/i.test(text)
+    ? 'hrv-contract'
+    : /heart-rate|heart rate/i.test(text)
+    ? 'heart-rate-contract'
+    : /steps|aggregation/i.test(text)
+    ? 'steps-contract'
+    : /BP estimate/i.test(text)
+    ? 'bp-contract'
+    : /ECG|samples|sample rate/i.test(text)
+    ? 'ecg-contract'
+    : /oxygen/i.test(text)
+    ? 'oxygen-contract'
+    : /pair this device/i.test(text)
+    ? 'device-association'
+    : /token|session|unauthoriz/i.test(text)
+    ? 'authentication'
+    : 'unspecified';
+  return { ...(Number.isFinite(code) ? { httpStatus: code } : {}), reason };
+}
 
 /** Network availability is established by an acknowledged request, not by BLE connection state. */
 export class WellnessSync {
@@ -36,9 +89,18 @@ export class WellnessSync {
       synced?: (deviceId: string) => void;
     },
   ) {}
-  private status(state: UploadStatus['state'], message: string) {
+  private status(
+    state: UploadStatus['state'],
+    message: string,
+    error?: unknown,
+  ) {
     if (!this.stopped)
-      this.options.status({ state, pending: this.pending, message });
+      this.options.status({
+        state,
+        pending: this.pending,
+        message,
+        ...(error ? uploadFailureMetadata(error) : {}),
+      });
   }
   async enqueue(batch: BiometricBatch) {
     if (this.stopped) return;
@@ -51,10 +113,7 @@ export class WellnessSync {
       if (this.stopped) return;
       await this.flush();
     } catch (error) {
-      this.status(
-        'error',
-        error instanceof Error ? error.message : String(error),
-      );
+      this.status('error', uploadErrorText(error));
     }
   }
   async resume() {
@@ -65,10 +124,7 @@ export class WellnessSync {
       );
       await this.flush();
     } catch (error) {
-      this.status(
-        'error',
-        error instanceof Error ? error.message : String(error),
-      );
+      this.status('error', uploadErrorText(error));
     }
   }
   flush(): Promise<void> {
@@ -128,10 +184,11 @@ export class WellnessSync {
       this.status(
         blocked ? 'error' : 'offline',
         blocked
-          ? `Wellness sync needs attention (${status}). Saved records remain queued. ${
-              error instanceof Error ? error.message : ''
-            }`
+          ? `Wellness sync needs attention (${status}). Saved records remain queued. ${uploadErrorText(
+              error,
+            )}`
           : 'Phone offline or server unavailable. Saved records will retry automatically.',
+        error,
       );
       if (!this.stopped && !blocked) {
         const delay = Math.min(60000, 2000 * 2 ** Math.min(5, this.failures++));

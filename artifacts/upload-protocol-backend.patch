@@ -1,0 +1,136 @@
+diff --git a/src/routes/wellness.js b/src/routes/wellness.js
+index 7b14875..f45b449 100644
+--- a/src/routes/wellness.js
++++ b/src/routes/wellness.js
+@@ -4,7 +4,7 @@ const BiometricLog = require('../models/BiometricLog');
+ const WellnessBaseline = require('../models/WellnessBaseline');
+ const User = require('../models/User');
+ const { requireAuth } = require('../middleware/auth');
+-const { validateBatch, validateRawSyncPayload, normalizeGpsWorkout, sessionsOverlapGt80, STREAMS, utc, ValidationError } = require('../services/biometrics');
++const { validateBatch, validateRawSyncPayload, biometricUploadFormat, normalizeGpsWorkout, sessionsOverlapGt80, STREAMS, utc, ValidationError } = require('../services/biometrics');
+ const { calculateWellness, dateKey, VERSION } = require('../services/wellness');
+ const { buildDashboardResponse, WHOOP_VERSION } = require('../services/whoopEngine');
+ const { detectAutoWorkouts, computeWorkoutStrain, windowsOverlap } = require('../services/autoWorkoutDetector');
+@@ -98,14 +98,7 @@ router.post('/:bandAddress/biometrics', async (req, res) => {
+   try {
+     const band = await owned(req, res);
+     if (!band) return;
+-    const isRawSync =
+-      Array.isArray(req.body?.originBlocks) ||
+-      Array.isArray(req.body?.sleepIntervals) ||
+-      Array.isArray(req.body?.sleepSessions) ||
+-      Array.isArray(req.body?.gpsWorkouts) ||
+-      Array.isArray(req.body?.sportSessions) ||
+-      Array.isArray(req.body?.ecgSpotChecks) ||
+-      typeof req.body?.deviceModel === 'string';
++    const isRawSync = biometricUploadFormat(req.body) === 'raw';
+ 
+     if (isRawSync) {
+       const { deviceId: id, deviceModel, syncTimestamp, manifest, records } = validateRawSyncPayload(req.body, deviceId(req));
+diff --git a/src/services/biometrics.js b/src/services/biometrics.js
+index 65246eb..66e90d3 100644
+--- a/src/services/biometrics.js
++++ b/src/services/biometrics.js
+@@ -2,6 +2,19 @@
+ const STREAMS = { hrLogs: 'hr', hrvLogs: 'hrv', sleepSessions: 'sleep', stepLogs: 'steps', tempLogs: 'temperature', ecgRecordings: 'ecg', bpLogs: 'bp', spo2Logs: 'spo2' };
+ const FLAGS = ['hasHr', 'hasHrv', 'hasSleep', 'hasSleepStages', 'hasSteps', 'hasSpo2', 'hasSkinTemp', 'hasEcg', 'hasBp', 'hasGps', 'hasContinuousHr'];
+ class ValidationError extends Error { constructor(message) { super(message); this.status = 422; } }
++function biometricUploadFormat(body) {
++  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'normalized';
++  const owns = key => Object.prototype.hasOwnProperty.call(body, key);
++  const rawFields = ['originBlocks', 'sleepIntervals', 'gpsWorkouts', 'sportSessions', 'ecgSpotChecks', 'deviceModel'];
++  const raw = rawFields.some(owns);
++  // sleepSessions exists in both protocols; it cannot identify the upload format.
++  const normalized = owns('version') || body.deviceCapabilities?.version === 1;
++  if (normalized) {
++    if (raw) throw new ValidationError('Do not mix versioned wellness records and raw-history fields.');
++    return 'normalized';
++  }
++  return raw || Array.isArray(body.sleepSessions) ? 'raw' : 'normalized';
++}
+ const finite = value => typeof value === 'number' && Number.isFinite(value);
+ const between = (value, low, high) => finite(value) && value >= low && value <= high;
+ function utc(value, now = Date.now()) {
+@@ -373,4 +386,4 @@ function validateRawSyncPayload(body, routeDeviceId, now = Date.now()) {
+   return { deviceId: payloadDeviceId, deviceModel, syncTimestamp, manifest, records: [...records.values()] };
+ }
+ 
+-module.exports = { STREAMS, FLAGS, ValidationError, utc, isoUtc, capabilityManifest, normalizeRecord, normalizeGpsWorkout, validateBatch, validateRawSyncPayload, sessionsOverlapGt80 };
++module.exports = { STREAMS, FLAGS, ValidationError, biometricUploadFormat, utc, isoUtc, capabilityManifest, normalizeRecord, normalizeGpsWorkout, validateBatch, validateRawSyncPayload, sessionsOverlapGt80 };
+diff --git a/test/upload-protocol.test.js b/test/upload-protocol.test.js
+new file mode 100644
+index 0000000..5cee240
+--- /dev/null
++++ b/test/upload-protocol.test.js
+@@ -0,0 +1,71 @@
++'use strict';
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { FLAGS, biometricUploadFormat, validateBatch, validateRawSyncPayload } = require('../src/services/biometrics');
++
++const device = 'AA:BB:CC:DD:EE:FF';
++function fixture() {
++  const start = new Date(Math.floor((Date.now() - 86400000) / 3600000) * 3600000).toISOString();
++  const end = new Date(Date.parse(start) + 8 * 3600000).toISOString();
++  return {
++    version: 1,
++    deviceCapabilities: { ...Object.fromEntries(FLAGS.map(key => [key, null])), version: 1, deviceId: device,
++      platform: 'android', model: "Anas's band", reportedAtUtc: new Date().toISOString() },
++    hrLogs: [{ recordedAtUtc: start, bpm: 72 }],
++    sleepSessions: [{ recordedAtUtc: start, startAtUtc: start, endAtUtc: end, totalMinutes: 450 }],
++  };
++}
++
++test('versioned wellness sleep records never enter the raw deviceModel validator', () => {
++  const batch = fixture();
++  assert.equal(biometricUploadFormat(batch), 'normalized');
++  const result = validateBatch(batch, device);
++  assert.deepEqual(result.records.map(row => row.kind), ['hr', 'sleep']);
++  assert.equal(result.manifest.model, "Anas's band");
++  assert.equal(batch.deviceModel, undefined);
++});
++
++test('empty sleep arrays and invalid normalized manifests retain the normalized contract', () => {
++  assert.equal(biometricUploadFormat({ ...fixture(), sleepSessions: [] }), 'normalized');
++  const bad = { version: 1, sleepSessions: [] };
++  assert.equal(biometricUploadFormat(bad), 'normalized');
++  assert.throws(() => validateBatch(bad, device), /capability manifest/);
++});
++
++test('all existing raw model payloads keep their raw validation path', () => {
++  for (const deviceModel of ['vigor', 'vanta', 'vitro']) {
++    const body = { deviceId: device, deviceModel, syncTimestamp: new Date().toISOString(), originBlocks: [], sleepSessions: [], gpsWorkouts: [], ecgSpotChecks: [] };
++    assert.equal(biometricUploadFormat(body), 'raw');
++    assert.equal(validateRawSyncPayload(body, device).deviceModel, deviceModel);
++  }
++  assert.equal(biometricUploadFormat({ sleepSessions: [] }), 'raw');
++  assert.throws(() => validateRawSyncPayload({ sleepSessions: [] }, device), /deviceModel/);
++});
++
++test('mixed formats are rejected instead of silently losing raw or normalized records', () => {
++  assert.throws(() => biometricUploadFormat({ ...fixture(), originBlocks: [] }), /Do not mix/);
++  assert.throws(() => biometricUploadFormat({ ...fixture(), deviceModel: 'vigor' }), /Do not mix/);
++});
++
++test('the paired-device POST handler acknowledges a normalized HR plus sleep batch', async t => {
++  const BandData = require('../src/models/BandData');
++  const BiometricLog = require('../src/models/BiometricLog');
++  const saved = { findOne: BandData.findOne, updateOne: BandData.updateOne, bulkWrite: BiometricLog.bulkWrite };
++  t.after(() => { BandData.findOne = saved.findOne; BandData.updateOne = saved.updateOne; BiometricLog.bulkWrite = saved.bulkWrite; });
++  let writes = [];
++  BandData.findOne = async query => {
++    assert.equal(query.userId, 'upload-test-owner');
++    assert.equal(query.bandAddress, device);
++    return { _id: 'upload-test-band' };
++  };
++  BandData.updateOne = async () => ({});
++  BiometricLog.bulkWrite = async operations => { writes = operations; return {}; };
++  const router = require('../src/routes/wellness');
++  const route = router.stack.find(layer => layer.route?.path === '/:bandAddress/biometrics' && layer.route.methods.post);
++  let status = 200, response;
++  const res = { status(code) { status = code; return this; }, json(body) { response = body; return this; } };
++  await route.route.stack[0].handle({ userId: 'upload-test-owner', params: { bandAddress: device }, body: fixture() }, res);
++  assert.equal(status, 200, JSON.stringify(response));
++  assert.equal(response.acknowledged, 2);
++  assert.equal(writes.length, 2);
++});
