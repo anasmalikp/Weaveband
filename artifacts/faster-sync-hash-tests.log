@@ -1,0 +1,12 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand __tests__/rawHistoryDedupe.test.ts __tests__/rawUploadSync.test.ts
+
+PASS __tests__/rawUploadSync.test.ts
+PASS __tests__/rawHistoryDedupe.test.ts
+
+Test Suites: 2 passed, 2 total
+Tests:       17 passed, 17 total
+Snapshots:   0 total
+Time:        0.996 s
+Ran all test suites matching /__tests__\\rawHistoryDedupe.test.ts|__tests__\\rawUploadSync.test.ts/i.

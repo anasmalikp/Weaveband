@@ -770,6 +770,7 @@ function Dashboard() {
           purge,
         );
         if (purge && NativeModules.Band.discardWellness) {
+          rawUpload.current?.forgetWorkouts(bandAddress);
           await NativeModules.Band.discardWellness(
             wellnessStorageOwner(
               currentAccount.backendUrl,

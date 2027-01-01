@@ -14,6 +14,143 @@ const payload: RawSyncUploadPayload = {
   gpsWorkouts: [],
   ecgSpotChecks: [],
 };
+
+test('unchanged workout-only refreshes avoid BLE-independent queue writes and HTTP after acknowledgement', async () => {
+  const { store } = storage();
+  const send = jest.fn(async (_body: RawSyncUploadPayload) => {});
+  const worker = new RawUploadSync({
+    owner: 'account-a',
+    store,
+    send,
+    status: jest.fn(),
+    active: () => true,
+  });
+  const workoutOnly = {
+    ...payload,
+    originBlocks: [],
+    gpsWorkouts: [
+      {
+        startTime: '2026-12-31T08:00:00Z',
+        durationSeconds: 60,
+        avgHeartRateBpm: 120,
+      },
+    ],
+  };
+  await worker.enqueue(workoutOnly);
+  await worker.resume();
+  for (let i = 0; i < 20; i++)
+    await worker.enqueue({
+      ...workoutOnly,
+      syncTimestamp: `2026-12-31T10:00:${String(i + 1).padStart(2, '0')}.000Z`,
+    });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(store.enqueueRawUpload).toHaveBeenCalledTimes(1);
+  worker.forgetWorkouts(payload.deviceId);
+  await worker.enqueue(workoutOnly);
+  await worker.resume();
+  expect(send).toHaveBeenCalledTimes(2);
+  worker.dispose();
+});
+
+test('failed HTTP never suppresses an unacknowledged workout on retry', async () => {
+  const { store, rows } = storage();
+  const send = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue(undefined);
+  const worker = new RawUploadSync({
+    owner: 'account-a',
+    store,
+    send,
+    status: jest.fn(),
+    active: () => true,
+  });
+  const workoutOnly = {
+    ...payload,
+    originBlocks: [],
+    gpsWorkouts: [{ startTime: '2026-12-31T08:00:00Z', durationSeconds: 60 }],
+  };
+  await worker.enqueue(workoutOnly);
+  // Join any in-flight upload without introducing a timer or another band read.
+  await worker.resume();
+  if (rows.size) await worker.resume();
+  expect(send.mock.calls.every(args => args[0].gpsWorkouts.length === 1)).toBe(
+    true,
+  );
+  expect(rows.size).toBe(0);
+  worker.dispose();
+});
+
+test('purging during an upload cannot restore an acknowledged-workout cache entry', async () => {
+  const { store } = storage();
+  let release!: () => void, started!: () => void;
+  const entered = new Promise<void>(resolve => {
+    started = resolve;
+  });
+  const send = jest
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          release = resolve;
+          started();
+        }),
+    )
+    .mockResolvedValue(undefined);
+  const worker = new RawUploadSync({
+    owner: 'account-a',
+    store,
+    send,
+    status: jest.fn(),
+    active: () => true,
+  });
+  const workoutOnly = {
+    ...payload,
+    originBlocks: [],
+    gpsWorkouts: [{ startTime: '2026-12-31T08:00:00Z', durationSeconds: 60 }],
+  };
+  await worker.enqueue(workoutOnly);
+  await entered;
+  worker.forgetWorkouts(payload.deviceId);
+  release();
+  await worker.resume();
+  await worker.enqueue(workoutOnly);
+  await worker.resume();
+  expect(send).toHaveBeenCalledTimes(2);
+  worker.dispose();
+});
+
+test('pending offline snapshots retain workout records until the server acknowledges them', async () => {
+  const { store } = storage();
+  let active = false;
+  const send = jest.fn(async (_body: RawSyncUploadPayload) => {});
+  const worker = new RawUploadSync({
+    owner: 'account-a',
+    store,
+    send,
+    status: jest.fn(),
+    active: () => active,
+  });
+  const workoutOnly = {
+    ...payload,
+    originBlocks: [],
+    gpsWorkouts: [{ startTime: '2026-12-31T08:00:00Z', durationSeconds: 60 }],
+  };
+  await worker.enqueue(workoutOnly);
+  await worker.resume();
+  await worker.enqueue(workoutOnly);
+  await worker.resume();
+  expect(send).not.toHaveBeenCalled();
+  active = true;
+  await worker.resume();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(
+    send.mock.calls.every(
+      args => (args[0] as RawSyncUploadPayload).gpsWorkouts.length === 1,
+    ),
+  ).toBe(true);
+  worker.dispose();
+});
 function storage() {
   let id = 0;
   const rows = new Map<
@@ -107,7 +244,7 @@ test('network failure survives worker restart and retries the identical saved pa
   );
   expect(await failed.capturedAt(payload.deviceId)).toBe(payload.syncTimestamp);
   failed.dispose();
-  const send = jest.fn(async () => {});
+  const send = jest.fn(async (_body: RawSyncUploadPayload) => {});
   const restarted = new RawUploadSync({
     owner: 'account-a',
     store,
@@ -186,7 +323,7 @@ test('a server rejection retains the snapshot and reports upload attention inste
 
 test('background pause leaves data queued without upload polling and concurrent retries share a flight', async () => {
   const { store, rows } = storage();
-  const send = jest.fn(async () => {});
+  const send = jest.fn(async (_body: RawSyncUploadPayload) => {});
   let active = false;
   const worker = new RawUploadSync({
     owner: 'account-a',

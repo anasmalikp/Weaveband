@@ -26,6 +26,22 @@ const daily = [
 ];
 const raw = [{ timestamp: recordedAt, heartRateBpm: 72, steps: 12 }];
 
+test('health and sleep share one durable checkpoint lookup per sync', async () => {
+  const capturedAt = jest.fn(async () => null);
+  const { native } = setup();
+  const shared = new SharedHistory({
+    native,
+    current: () => true,
+    capturedAt,
+    now: () => now,
+  });
+  await Promise.all([
+    shared.daily({ historyDays: 7 }),
+    shared.sleep({ historyDays: 7 }),
+  ]);
+  expect(capturedAt).toHaveBeenCalledTimes(1);
+});
+
 function setup() {
   let current = true;
   const native = {

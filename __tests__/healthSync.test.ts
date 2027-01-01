@@ -9,6 +9,18 @@ import {
 } from '../healthSync';
 
 const address = 'AA:BB:CC:DD:EE:FF';
+
+test('unchanged capabilities avoid a redundant encrypted cache write', async () => {
+  const h = setup();
+  await h.sync.sync();
+  const first = h.band.saveHealthCache.mock.calls.length;
+  h.band.saveHealthCache.mockClear();
+  await h.sync.sync();
+  expect(h.band.saveHealthCache.mock.calls.length).toBe(first - 1);
+  expect(h.status).toHaveBeenLastCalledWith(
+    expect.objectContaining({ phase: 'success' }),
+  );
+});
 test('progressing datasets are not aborted by the old whole-sync three-minute deadline', async () => {
   const h = setup();
   let now = Date.now();

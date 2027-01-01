@@ -49,6 +49,9 @@ test('GPS workout evidence and routes remain scoped to the band across disconnec
   });
   expect(controller!.gpsSupported).toBeUndefined();
   await act(async () => controller.syncHistory());
+  expect(api.deviceCommand).toHaveBeenLastCalledWith('workoutHistory', {
+    force: true,
+  });
   expect(controller!.gpsSupported).toBe(true);
   expect(controller!.history?.[0].route).toEqual(record.route);
   await act(async () =>

@@ -1,4 +1,5 @@
 import type { RawSyncUploadPayload } from './valdusSync';
+import { AcknowledgedRawHistory } from './rawHistoryDedupe';
 import {
   uploadErrorText,
   uploadFailureMetadata,
@@ -59,6 +60,10 @@ export class RawUploadSync {
   private flight?: Promise<void>;
   private rerun = false;
   private pending = 0;
+  private saving = 0;
+  private queueKnownEmpty = false;
+  private dedupeGeneration = 0;
+  private readonly acknowledged = new AcknowledgedRawHistory();
   get owner() {
     return this.options.owner;
   }
@@ -88,7 +93,19 @@ export class RawUploadSync {
   async enqueue(payload: RawSyncUploadPayload) {
     if (this.stopped)
       throw new Error('Upload account changed. Saved band history was kept.');
+    // Never omit data while older snapshots are queued/in flight: their values
+    // may differ. Empty and unchanged captures need no new HTTP upload.
+    if (!this.flight && this.queueKnownEmpty && this.saving === 0) {
+      const prepared = this.acknowledged.prepare(payload);
+      if (prepared.unchanged) {
+        this.status('idle', 'Uploads up to date');
+        return;
+      }
+      payload = prepared.payload;
+    }
     this.status('saving', 'Saving upload on phone');
+    this.queueKnownEmpty = false;
+    this.saving++;
     try {
       this.pending = await this.options.store.enqueueRawUpload(
         this.options.owner,
@@ -97,6 +114,8 @@ export class RawUploadSync {
     } catch (error) {
       this.status('error', 'Could not save upload on phone');
       throw error;
+    } finally {
+      this.saving--;
     }
     if (this.stopped) return;
     this.status('idle', 'Upload queued');
@@ -104,6 +123,10 @@ export class RawUploadSync {
   }
   capturedAt(device: string) {
     return this.options.store.getCapturedRawAt(this.options.owner, device);
+  }
+  forgetWorkouts(device: string) {
+    this.dedupeGeneration++;
+    this.acknowledged.forget(device);
   }
   resume(): Promise<void> {
     if (this.stopped) return Promise.resolve();
@@ -126,7 +149,9 @@ export class RawUploadSync {
       this.pending = await this.options.store.pendingRawUploads(
         this.options.owner,
       );
+      this.queueKnownEmpty = this.pending === 0;
       while (!this.stopped && this.pending > 0 && this.options.active()) {
+        const dedupeGeneration = this.dedupeGeneration;
         const saved = await this.options.store.peekRawUpload(
           this.options.owner,
         );
@@ -154,10 +179,14 @@ export class RawUploadSync {
           this.options.owner,
           envelope.id,
         );
+        if (this.stopped) return;
+        if (dedupeGeneration === this.dedupeGeneration)
+          this.acknowledged.acknowledge(envelope.payload);
         changed.add(envelope.payload.deviceId);
         this.pending = await this.options.store.pendingRawUploads(
           this.options.owner,
         );
+        this.queueKnownEmpty = this.pending === 0;
       }
       this.status(
         'idle',

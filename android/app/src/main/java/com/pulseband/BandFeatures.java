@@ -29,6 +29,7 @@ final class BandFeatures {
   private int historyDays = 3;
   private com.veepoo.protocol.model.enums.EFunctionStatus heartSupport;
   private Boolean workoutGps;
+  private final HistoryReadCache<List<Object>> workoutHistoryCache = new HistoryReadCache<>();
 
   void setHeartSupport(com.veepoo.protocol.model.enums.EFunctionStatus value) {
     heartSupport = value;
@@ -173,6 +174,7 @@ final class BandFeatures {
   }
 
   void reset() {
+    workoutHistoryCache.invalidate();
     epoch++;
     attached = false;
     if (isMeasuring()) stop(code -> {});
@@ -257,6 +259,7 @@ final class BandFeatures {
             handler.post(
                 () -> {
                   if (session != epoch) return;
+                  if (kind.equals("workout")) workoutHistoryCache.invalidate();
                   WritableMap event = Arguments.createMap();
                   event.putString("kind", kind);
                   if (kind.equals("bandActivity") && value instanceof Map) {
@@ -434,6 +437,10 @@ final class BandFeatures {
         workouts(r);
         break;
       case "workout":
+        if (options != null && options.hasKey("control")
+            && ("START".equals(options.getString("control")) || "STOP".equals(options.getString("control")))) {
+          workoutHistoryCache.invalidate();
+        }
         workout(options, r);
         break;
       case "readAuto":
@@ -1187,6 +1194,14 @@ final class BandFeatures {
 
   private void workouts(BandConnectionManager.FeatureRequest r) {
     require(support.isSupportSportModel());
+    boolean force = r.options != null && r.options.hasKey("force") && r.options.getBoolean("force");
+    if (force) workoutHistoryCache.invalidate();
+    List<Object> cached = workoutHistoryCache.get(android.os.SystemClock.elapsedRealtime());
+    if (cached != null) {
+      r.resolve(Arguments.makeNativeArray(cached));
+      return;
+    }
+    final long cacheGeneration = workoutHistoryCache.generation();
     List<WritableMap> result = new ArrayList<>();
     Map<String, WritableMap> gpsHeaders = new LinkedHashMap<>();
     Map<String, WritableMap> workoutHeaders = new LinkedHashMap<>();
@@ -1237,7 +1252,9 @@ final class BandFeatures {
                           header.getValue().putArray("route", points);
                           header.getValue().putBoolean("routeTruncated", routes.truncated(header.getKey()));
                         }
-                        r.resolve(array(result));
+                        WritableArray snapshot = array(result);
+                        workoutHistoryCache.save(snapshot.toArrayList(), cacheGeneration, android.os.SystemClock.elapsedRealtime());
+                        r.resolve(snapshot);
                       }
                       else if (name.equals("onItemChangeListListener") && args.length > 0 && args[0] instanceof List) {
                         for (Object value : (List<?>) args[0]) {

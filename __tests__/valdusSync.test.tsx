@@ -12,6 +12,36 @@ import WellnessDetails from '../WellnessDetails';
 import { darkColors } from '../theme';
 import { isDashboardResponse } from '../wellnessCache';
 
+test('late-discovered and corrected workouts survive a newer health checkpoint', async () => {
+  const workout = {
+    startTime: '2026-12-09T08:00:00Z',
+    endTime: '2026-12-09T08:30:00Z',
+    durationSeconds: 1800,
+    avgHeartRateBpm: 125,
+  };
+  const result = await runSequentialValdusSync(
+    {
+      authenticateAndGetCapabilities: async () => ({
+        workouts: true,
+        sportModel: true,
+      }),
+      enableContinuousTracking: jest.fn(),
+      syncRawOriginData: async () => [],
+      syncRawSleepData: async () => [],
+      readSportGpsData: async () => [workout],
+      getLastSyncedTimestamp: async () => '2026-12-10T11:00:00Z',
+    },
+    {
+      deviceId: 'AA:BB:CC:DD:EE:FF',
+      deviceName: 'vigor',
+      now: () => Date.parse('2026-12-10T12:00:00Z'),
+      upload: async () => {},
+    },
+  );
+  expect(result.payload.sportSessions).toHaveLength(1);
+  expect(result.payload.sportSessions?.[0].avgHeartRateBpm).toBe(125);
+});
+
 test('raw history window follows the successful checkpoint with overnight overlap and a seven-day cap', () => {
   const now = new Date('2026-12-10T12:00:00').getTime();
   const iso = (date: string) => new Date(date).toISOString();

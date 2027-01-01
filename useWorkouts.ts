@@ -628,7 +628,9 @@ export function useWorkouts({
           )
             return;
           try {
-            const value = await api.deviceCommand('workoutHistory', {});
+            const value = await api.deviceCommand('workoutHistory', {
+              force: !quiet,
+            });
             if (token !== epoch.current) return;
             setBandHistory(asRecords(value));
           } catch (e) {

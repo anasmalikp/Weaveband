@@ -17,6 +17,7 @@
     "install:wireless": "powershell -ExecutionPolicy Bypass -File scripts/wireless-android.ps1 -Action install"
   },
   "dependencies": {
+    "@noble/hashes": "2.5.1",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-safe-area-context": "^5.5.2"

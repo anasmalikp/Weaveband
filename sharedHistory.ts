@@ -22,6 +22,7 @@ type OriginSnapshot = {
 /** A single-flight snapshot belongs only to this band sync, never another selection. */
 export class SharedHistory implements SharedHistoryReader {
   private origin?: Promise<OriginSnapshot>;
+  private captured?: Promise<string | null>;
   private night?: Promise<{
     sleep: SleepReport;
     sleepSessions: RawSleepSession[];
@@ -46,7 +47,8 @@ export class SharedHistory implements SharedHistoryReader {
       Math.min(7, Number(capabilities.historyDays) || 3),
     );
     const days = syncDays(checkpoint, retention, now);
-    const captured = await this.options.capturedAt();
+    this.captured ??= this.options.capturedAt();
+    const captured = await this.captured;
     this.check();
     return Math.min(
       retention,

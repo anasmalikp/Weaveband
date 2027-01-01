@@ -1,0 +1,16 @@
+
+> WeaveBand@0.0.1 test
+> jest --runInBand __tests__/rawHistoryDedupe.test.ts __tests__/rawUploadSync.test.ts __tests__/sharedHistory.test.ts __tests__/healthSync.test.ts __tests__/valdusSync.test.tsx __tests__/useWorkouts.test.tsx
+
+PASS __tests__/valdusSync.test.tsx
+PASS __tests__/useWorkouts.test.tsx
+PASS __tests__/healthSync.test.ts
+PASS __tests__/rawUploadSync.test.ts
+PASS __tests__/sharedHistory.test.ts
+PASS __tests__/rawHistoryDedupe.test.ts
+
+Test Suites: 6 passed, 6 total
+Tests:       60 passed, 60 total
+Snapshots:   0 total
+Time:        4.242 s
+Ran all test suites matching /__tests__\\rawHistoryDedupe.test.ts|__tests__\\rawUploadSync.test.ts|__tests__\\sharedHistory.test.ts|__tests__\\healthSync.test.ts|__tests__\\valdusSync.test.tsx|__tests__\\useWorkouts.test.tsx/i.

@@ -301,7 +301,11 @@ export class HealthSync {
         const band = this.options.band;
         const capabilities = await band.getFeatures();
         valid();
-        await save({ ...this.cache, capabilities });
+        if (
+          JSON.stringify(this.cache.capabilities) !==
+          JSON.stringify(capabilities)
+        )
+          await save({ ...this.cache, capabilities });
         const steps: Array<[string, () => Promise<unknown>]> = [
           ['battery', () => band.readBattery()],
           ['activity', () => band.readActivity()],

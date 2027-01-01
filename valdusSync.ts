@@ -466,7 +466,11 @@ export async function runSequentialValdusSync(
       return undefined;
     return ms;
   };
-  const isNewer = (times: string[], children: string[] = []) => {
+  const isNewer = (
+    times: string[],
+    children: string[] = [],
+    ignoreCheckpoint = false,
+  ) => {
     const parsed = times.map(recordedTime);
     if (
       parsed.some(at => at === undefined) ||
@@ -481,7 +485,7 @@ export async function runSequentialValdusSync(
       Number.isFinite(lastSyncedMs) && lastSyncedMs <= nowMs + 300000
         ? lastSyncedMs
         : NaN;
-    return Number.isFinite(checkpoint) ? ms > checkpoint : true;
+    return ignoreCheckpoint || !Number.isFinite(checkpoint) || ms > checkpoint;
   };
 
   const originBlocks = (Array.isArray(rawOrigin) ? rawOrigin : []).filter(
@@ -529,7 +533,9 @@ export async function runSequentialValdusSync(
     : [];
 
   const sportSessions = rawWorkouts.filter(w =>
-    isNewer([w.startTime, w.endTime ?? w.startTime]),
+    // Workout reads have their own cadence. A later discovery or HR/route
+    // correction must not be discarded by the more recent health checkpoint.
+    isNewer([w.startTime, w.endTime ?? w.startTime], [], true),
   );
   const gpsWorkouts = deviceModel === 'vigor' ? sportSessions : [];
 
