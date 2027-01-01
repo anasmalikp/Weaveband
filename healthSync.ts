@@ -28,6 +28,13 @@ export type SyncStatus = {
   progress?: number;
   stage?: string;
 };
+export interface SharedHistoryReader {
+  daily(
+    capabilities: Capabilities,
+    checkpoint?: number,
+  ): Promise<DeviceRecord[]>;
+  sleep(capabilities: Capabilities, checkpoint?: number): Promise<SleepReport>;
+}
 export interface SyncBand {
   getFeatures(): Promise<Capabilities>;
   readBattery(): Promise<NonNullable<HealthCache['battery']>>;
@@ -260,10 +267,10 @@ export class HealthSync {
     this.options.status({ phase: 'error', message });
   }
 
-  sync(): Promise<void> {
+  sync(sharedHistory?: SharedHistoryReader): Promise<void> {
     if (this.flight) {
       if (this.flightEpoch === this.epoch) return this.flight;
-      return this.flight.then(() => this.sync());
+      return this.flight.then(() => this.sync(sharedHistory));
     }
     const epoch = this.epoch;
     this.flightEpoch = epoch;
@@ -335,14 +342,20 @@ export class HealthSync {
             ? { records: rows, days: sleepDays, truncated: false }
             : rows;
         };
-        steps[2][1] = () =>
-          readWindow('daily', day =>
-            band.deviceCommand(
-              'dailyHistory',
-              day === undefined ? {} : { day },
-            ),
-          );
-        if (band.readSleepDay)
+        steps[2][1] = sharedHistory
+          ? () =>
+              sharedHistory.daily(capabilities, this.cache.checkpoints.daily)
+          : () =>
+              readWindow('daily', day =>
+                band.deviceCommand(
+                  'dailyHistory',
+                  day === undefined ? {} : { day },
+                ),
+              );
+        if (sharedHistory)
+          steps[3][1] = () =>
+            sharedHistory.sleep(capabilities, this.cache.checkpoints.sleep);
+        else if (band.readSleepDay)
           steps[3][1] = () =>
             readWindow('sleep', day =>
               day === undefined ? band.readSleep() : band.readSleepDay!(day),
@@ -377,8 +390,6 @@ export class HealthSync {
             });
             return;
           }
-          if (Date.now() - startedAt > 180000)
-            throw new Error('Sync timed out. Saved readings were kept.');
           this.options.status({
             phase: 'syncing',
             message: `Syncing ${dataset}…`,

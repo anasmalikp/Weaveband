@@ -363,6 +363,8 @@ export async function runSequentialValdusSync(
     isCurrent?: () => boolean;
     yieldRequested?: () => boolean;
     onProgress?: (progress: number, stage: string) => void;
+    advanceCheckpoint?: boolean;
+    capturedHistory?: boolean;
   },
 ): Promise<{
   payload: RawSyncUploadPayload;
@@ -402,9 +404,19 @@ export async function runSequentialValdusSync(
     (await bridge.getLastSyncedTimestamp?.(options.deviceId)) ?? null;
   check();
   const days = rawHistoryDays(lastSyncedIso, nowMs, options.days);
-  progress(10, 'Reading health history');
+  progress(
+    10,
+    options.capturedHistory
+      ? 'Preparing captured health data'
+      : 'Reading health history',
+  );
   const rawOrigin = await bridge.syncRawOriginData(days);
-  progress(45, 'Reading sleep history');
+  progress(
+    45,
+    options.capturedHistory
+      ? 'Preparing captured sleep data'
+      : 'Reading sleep history',
+  );
   const rawSleep = await bridge.syncRawSleepData(days);
   progress(70, 'Reading workouts');
 
@@ -543,7 +555,8 @@ export async function runSequentialValdusSync(
   progress(90, 'Saving synced history');
   await options.upload(payload);
   check();
-  await bridge.setLastSyncedTimestamp?.(options.deviceId, syncTimestamp);
+  if (options.advanceCheckpoint !== false)
+    await bridge.setLastSyncedTimestamp?.(options.deviceId, syncTimestamp);
   progress(100, 'History synced');
 
   return { payload, capabilities, withheldTimeRecords };

@@ -34,6 +34,11 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   @ReactMethod public void getWorkoutFavourites(String scope, Promise promise) { manager.getWorkoutFavourites(scope, promise); }
   @ReactMethod public void saveWorkoutFavourites(String scope, ReadableArray items, Promise promise) { manager.saveWorkoutFavourites(scope, items, promise); }
   @ReactMethod public void refreshBandStatus(Promise promise) { manager.refreshBandStatus(promise); }
+  @ReactMethod public void enqueueRawUpload(String owner, String json, Promise promise) { manager.enqueueRawUpload(owner, json, promise); }
+  @ReactMethod public void peekRawUpload(String owner, Promise promise) { manager.peekRawUpload(owner, promise); }
+  @ReactMethod public void pendingRawUploads(String owner, Promise promise) { manager.pendingRawUploads(owner, promise); }
+  @ReactMethod public void acknowledgeRawUpload(String owner, double id, Promise promise) { manager.acknowledgeRawUpload(owner, id, promise); }
+  @ReactMethod public void getCapturedRawAt(String owner, String device, Promise promise) { manager.getCapturedRawAt(owner, device, promise); }
   @ReactMethod public void getWellnessScores(String owner, String device, Promise promise) { manager.getWellnessScores(owner, device, promise); }
   @ReactMethod public void saveWellnessScores(String owner, String device, String json, Promise promise) { manager.saveWellnessScores(owner, device, json, promise); }
   @ReactMethod public void beginBackgroundTransfer(Promise promise) { manager.beginBackgroundTransfer(promise); }
@@ -136,6 +141,10 @@ public final class BandModule extends ReactContextBaseJavaModule implements Life
   @ReactMethod
   public void readSleep(Promise promise) {
     manager.readSleep(promise);
+  }
+
+  @ReactMethod public void readSharedSleepHistory(double days, Promise promise) {
+    manager.readSharedSleepHistory(days, promise);
   }
 
   @ReactMethod

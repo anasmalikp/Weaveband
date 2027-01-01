@@ -61,6 +61,12 @@ import {
   type UploadStatus,
 } from './wellnessSync';
 import BandConnection from './BandConnection';
+import { SharedHistory, type SharedHistoryNative } from './sharedHistory';
+import {
+  RawUploadSync,
+  combinedUploadStatus,
+  type RawUploadStore,
+} from './rawUploadSync';
 import {
   ConnectionAttempt,
   connectionLabels,
@@ -171,6 +177,7 @@ type BandEvent =
       status: string;
     };
 interface BandAPI extends SyncBand {
+  readSharedSleepHistory?: SharedHistoryNative['readSharedSleepHistory'];
   getBandStatus?(): Promise<ReportedBandStatus>;
   refreshBandStatus?(): Promise<ReportedBandStatus>;
   nativeReconnectManaged?: boolean;
@@ -506,6 +513,12 @@ function Dashboard() {
     pending: 0,
     message: 'Waiting for device capabilities and saved records.',
   });
+  const rawUpload = useRef<RawUploadSync | undefined>(undefined);
+  const [rawUploadStatus, setRawUploadStatus] = useState<UploadStatus>({
+    state: 'idle',
+    pending: 0,
+    message: 'Uploads up to date',
+  });
   const scoreSession = useRef<WellnessScoreSession | undefined>(undefined);
   const scoreOwner = account?.token
     ? wellnessStorageOwner(account.backendUrl, account.user.id)
@@ -533,6 +546,50 @@ function Dashboard() {
     () => scoreSession.current?.refresh() ?? Promise.resolve(),
     [],
   );
+  useEffect(() => {
+    const active = accountRef.current;
+    const store = NativeModules.Band as Partial<RawUploadStore>;
+    if (
+      !active?.token ||
+      !store.enqueueRawUpload ||
+      !store.peekRawUpload ||
+      !store.acknowledgeRawUpload ||
+      !store.pendingRawUploads ||
+      !store.getCapturedRawAt
+    )
+      return;
+    const worker = new RawUploadSync({
+      owner: wellnessStorageOwner(active.backendUrl, active.user.id),
+      store: store as RawUploadStore,
+      active: () =>
+        AppState.currentState !== 'background' &&
+        AppState.currentState !== 'inactive',
+      send: payload =>
+        syncRawBiometrics(
+          active.backendUrl,
+          active.token,
+          payload.deviceId,
+          payload,
+        ),
+      status: value => {
+        if (mounted.current) setRawUploadStatus(value);
+      },
+      synced: device => {
+        if (device === rememberedRef.current?.address)
+          refreshWellness().catch(() => {});
+      },
+    });
+    rawUpload.current = worker;
+    worker.resume().catch(() => {});
+    const listener = AppState.addEventListener('change', next => {
+      if (next === 'active') worker.resume().catch(() => {});
+    });
+    return () => {
+      worker.dispose();
+      if (rawUpload.current === worker) rawUpload.current = undefined;
+      listener.remove();
+    };
+  }, [account?.backendUrl, account?.token, account?.user.id, refreshWellness]);
   useEffect(() => {
     setWellnessError('');
     const current = accountRef.current;
@@ -1114,6 +1171,21 @@ function Dashboard() {
     remembered?.address,
     remembered?.autoReconnect,
   ]);
+  useEffect(() => {
+    if (
+      account?.token &&
+      connected &&
+      remembered?.address &&
+      !activeConnection.current
+    )
+      initialReadRef.current(false).catch(() => {});
+  }, [
+    account?.token,
+    account?.backendUrl,
+    account?.user.id,
+    connected,
+    remembered?.address,
+  ]);
   function enqueue(action: () => Promise<void>, quiet = false): Promise<void> {
     const token = session.current;
     if (!quiet) {
@@ -1230,8 +1302,9 @@ function Dashboard() {
       if (token !== session.current) return;
       await featureRefresh.current?.('page');
       if (token !== session.current) return;
-      await wellnessSync.current?.resume();
-      await refreshWellness();
+      wellnessSync.current?.resume().catch(() => {});
+      rawUpload.current?.resume().catch(() => {});
+      refreshWellness().catch(() => {});
     } finally {
       if (token === session.current) {
         pulling.current = false;
@@ -1241,6 +1314,7 @@ function Dashboard() {
   }
   initialReadRef.current = (force = true) => {
     if (
+      !accountRef.current?.token ||
       AppState.currentState === 'background' ||
       AppState.currentState === 'inactive' ||
       !connectedRef.current
@@ -1280,6 +1354,8 @@ function Dashboard() {
     const current = () =>
       mounted.current &&
       token === session.current &&
+      accountRef.current?.user.id === owner?.user.id &&
+      accountRef.current?.backendUrl === owner?.backendUrl &&
       connectedRef.current &&
       (!address || rememberedRef.current?.address === address);
     const work = (async () => {
@@ -1314,7 +1390,17 @@ function Dashboard() {
             .catch(() => {});
           if (!current()) return;
           const controller = syncController.current;
-          await controller?.sync();
+          const shared =
+            band.readSharedSleepHistory && address
+              ? new SharedHistory({
+                  native: band as SharedHistoryNative,
+                  capturedAt: () =>
+                    rawUpload.current?.capturedAt(address) ??
+                    Promise.resolve(null),
+                  current,
+                })
+              : undefined;
+          await controller?.sync(shared);
           if (!current()) return;
           if (basicSyncPaused.current) return;
           if (basicSyncError.current) throw new Error(basicSyncError.current);
@@ -1329,12 +1415,34 @@ function Dashboard() {
             band.syncRawSleepData
           ) {
             syncSegment.current = 'raw';
+            const worker = rawUpload.current;
+            const uploadOwner = wellnessStorageOwner(
+              activeAccount.backendUrl,
+              activeAccount.user.id,
+            );
+            const bridge = shared
+              ? {
+                  authenticateAndGetCapabilities: (code: string) =>
+                    band.authenticateAndGetCapabilities!(code),
+                  enableContinuousTracking: () =>
+                    band.enableContinuousTracking!(),
+                  syncRawOriginData: () => shared.originBlocks(),
+                  syncRawSleepData: () => shared.sleepSessions(),
+                  readSportGpsData: band.readSportGpsData
+                    ? () => band.readSportGpsData!()
+                    : undefined,
+                  getLastSyncedTimestamp: () =>
+                    worker?.capturedAt(deviceId) ?? Promise.resolve(null),
+                }
+              : band;
             const rawTask = requestQueue.current.then(() =>
-              runSequentialValdusSync(band as unknown as ValdusNativeBridge, {
+              runSequentialValdusSync(bridge as unknown as ValdusNativeBridge, {
                 deviceId,
                 deviceName: rememberedRef.current?.name,
                 isCurrent: current,
                 yieldRequested: () => foregroundRequests.current > 0,
+                advanceCheckpoint: !shared,
+                capturedHistory: !!shared,
                 onProgress: (progress, stage) => {
                   const next =
                     progress < 10
@@ -1358,13 +1466,21 @@ function Dashboard() {
                       message: stage,
                     });
                 },
-                upload: payload =>
-                  syncRawBiometrics(
+                upload: payload => {
+                  if (shared) {
+                    if (!worker || worker.owner !== uploadOwner)
+                      throw new Error(
+                        'Upload account is not ready. Band history is saved on this phone.',
+                      );
+                    return worker.enqueue(payload);
+                  }
+                  return syncRawBiometrics(
                     activeAccount.backendUrl,
                     activeAccount.token,
                     deviceId,
                     payload,
-                  ),
+                  );
+                },
               }),
             );
             requestQueue.current = rawTask.then(
@@ -1374,14 +1490,10 @@ function Dashboard() {
             const rawResult = await rawTask;
             withheldTimeRecords = rawResult.withheldTimeRecords;
             if (!current()) return;
-            syncSegment.current = 'scores';
-            setSyncStatus({
-              phase: 'syncing',
-              progress: 98,
-              stage: 'Updating scores',
-              message: 'Updating your scores…',
-            });
-            await refreshWellness();
+            if (!shared) {
+              // Compatibility with older native bridges; current builds upload separately.
+              await refreshWellness();
+            }
           }
           if (current()) {
             completedSyncAt.current.set(historyScope, Date.now());
@@ -2834,6 +2946,15 @@ function Dashboard() {
               : undefined
           }
           sync={syncStatus}
+          upload={
+            account?.token
+              ? combinedUploadStatus(rawUploadStatus, uploadStatus)
+              : undefined
+          }
+          retryUpload={() => {
+            rawUpload.current?.resume().catch(() => {});
+            wellnessSync.current?.resume().catch(() => {});
+          }}
           report={
             reportedBandStatus?.address === remembered?.address
               ? reportedBandStatus

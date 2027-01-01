@@ -9,6 +9,24 @@ import {
 } from '../healthSync';
 
 const address = 'AA:BB:CC:DD:EE:FF';
+test('progressing datasets are not aborted by the old whole-sync three-minute deadline', async () => {
+  const h = setup();
+  let now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+  h.band.readActivity.mockImplementationOnce(async () => {
+    now += 181000;
+    return { steps: 4000, distance: 2, calories: 100 };
+  });
+  try {
+    await h.sync.sync();
+    expect(h.status).toHaveBeenLastCalledWith(
+      expect.objectContaining({ phase: 'success' }),
+    );
+    expect(h.durable().datasets.daily).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
 const row = {
   kind: 'daily',
   date: '2026-12-09',

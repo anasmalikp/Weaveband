@@ -760,7 +760,7 @@ test('app-open restores persisted readings before connecting, even when offline'
   expect(NativeModules.Band.readActivity).not.toHaveBeenCalled();
 });
 
-test('returning to foreground uses the same sync flow and failed pull ends its indicator', async () => {
+test('returning to foreground reuses a recent completed sync and failed pull ends its indicator', async () => {
   await act(async () => screen.unmount());
   const listeners = new Set<(state: 'active' | 'background') => void>();
   jest
@@ -783,9 +783,7 @@ test('returning to foreground uses the same sync flow and failed pull ends its i
     listeners.forEach(listener => listener('background'));
     listeners.forEach(listener => listener('active'));
   });
-  expect(NativeModules.Band.readActivity).toHaveBeenCalledTimes(
-    initialCalls + 1,
-  );
+  expect(NativeModules.Band.readActivity).toHaveBeenCalledTimes(initialCalls);
   NativeModules.Band.readActivity.mockRejectedValueOnce(
     new Error('Bluetooth is disabled'),
   );
@@ -1083,6 +1081,195 @@ async function selectNearbyBand() {
     rssi: -50,
   });
 }
+
+async function sharedNative() {
+  const native = NativeModules.Band;
+  const previous: Record<string, unknown> = {};
+  const install = (key: string, value: unknown) => {
+    previous[key] = native[key];
+    native[key] = value;
+  };
+  const at = new Date(Date.now() - 60000).toISOString();
+  let captured: string | null = null;
+  let queued: { id: number; payload: unknown } | null = null;
+  install(
+    'getFeatures',
+    jest.fn(async () => ({
+      historyDays: 3,
+      singleDayHistory: true,
+      originProtocolVersion: 5,
+      workouts: true,
+    })),
+  );
+  install(
+    'deviceCommand',
+    jest.fn(async (action: string) => {
+      if (action === 'dailyHistory')
+        throw new Error('Duplicate daily history read');
+      return action === 'sharedOriginHistory'
+        ? {
+            daily: [
+              {
+                kind: 'daily',
+                date: at.slice(0, 10),
+                clock: '09:00',
+                values: { heartRate: 72, systolic: 118 },
+              },
+            ],
+            originBlocks: [{ timestamp: at, heartRateBpm: 72 }],
+            days: 3,
+          }
+        : [];
+    }),
+  );
+  install(
+    'readSharedSleepHistory',
+    jest.fn(async () => ({
+      sleep: { records: [], days: 3, truncated: false },
+      sleepSessions: [],
+    })),
+  );
+  install(
+    'authenticateAndGetCapabilities',
+    jest.fn(async () => ({
+      deviceId: 'AA:BB:CC:DD:EE:FF',
+      originProtocolVersion: 5,
+      workouts: true,
+    })),
+  );
+  install(
+    'syncRawOriginData',
+    jest.fn(async () => {
+      throw new Error('Duplicate origin read');
+    }),
+  );
+  install(
+    'syncRawSleepData',
+    jest.fn(async () => {
+      throw new Error('Duplicate sleep read');
+    }),
+  );
+  install(
+    'readSportGpsData',
+    jest.fn(async () => []),
+  );
+  install(
+    'enqueueRawUpload',
+    jest.fn(async (_owner: string, json: string) => {
+      const payload = JSON.parse(json);
+      captured = payload.syncTimestamp;
+      queued = { id: 1, payload };
+      return 1;
+    }),
+  );
+  install(
+    'getCapturedRawAt',
+    jest.fn(async () => captured),
+  );
+  install(
+    'peekRawUpload',
+    jest.fn(async () => (queued ? JSON.stringify(queued) : null)),
+  );
+  install(
+    'pendingRawUploads',
+    jest.fn(async () => (queued ? 1 : 0)),
+  );
+  install(
+    'acknowledgeRawUpload',
+    jest.fn(async () => {
+      queued = null;
+    }),
+  );
+  install(
+    'beginBackgroundTransfer',
+    jest.fn(async () => 42),
+  );
+  install(
+    'endBackgroundTransfer',
+    jest.fn(async () => {}),
+  );
+  await act(async () => {
+    screen.unmount();
+    screen = Renderer.create(<App />);
+  });
+  return {
+    native,
+    queued: () => queued,
+    cleanup: () => {
+      for (const key of Object.keys(previous)) {
+        if (previous[key] === undefined) delete native[key];
+        else native[key] = previous[key];
+      }
+    },
+  };
+}
+
+test('band syncing completes and releases BLE protection while a saved upload is still pending', async () => {
+  const cloud = require('../cloudSync');
+  let finish!: () => void;
+  const send = jest.spyOn(cloud, 'syncRawBiometrics').mockImplementation(
+    () =>
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+  );
+  const fixture = await sharedNative();
+  try {
+    await selectNearbyBand();
+    await press('Connect to Nearby band');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fixture.queued()).not.toBeNull();
+    expect(fixture.native.readSharedSleepHistory).toHaveBeenCalledTimes(1);
+    expect(fixture.native.syncRawOriginData).not.toHaveBeenCalled();
+    expect(fixture.native.syncRawSleepData).not.toHaveBeenCalled();
+    expect(fixture.native.readSleep).not.toHaveBeenCalled();
+    expect(
+      fixture.native.deviceCommand.mock.calls.filter(
+        (args: string[]) => args[0] === 'sharedOriginHistory',
+      ),
+    ).toHaveLength(1);
+    expect(fixture.native.readSportGpsData).toHaveBeenCalledTimes(1);
+    expect(fixture.native.endBackgroundTransfer).toHaveBeenCalledWith(42);
+    const panel = await bandPanelText();
+    expect(panel).toContain('Complete');
+    expect(panel).toContain('Uploading saved history');
+    expect(
+      screen.root.findAllByProps({ testID: 'band-sync-spinner' }),
+    ).toHaveLength(0);
+    await act(async () => {
+      finish();
+    });
+    expect(fixture.queued()).toBeNull();
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test('Retry upload sends the saved snapshot without fetching band history again', async () => {
+  const cloud = require('../cloudSync');
+  const send = jest
+    .spyOn(cloud, 'syncRawBiometrics')
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValue({});
+  const fixture = await sharedNative();
+  try {
+    await selectNearbyBand();
+    await press('Connect to Nearby band');
+    expect(fixture.queued()).not.toBeNull();
+    await emit({ type: 'state', state: 'disconnected' });
+    const reads = fixture.native.deviceCommand.mock.calls.length;
+    await press('Band status');
+    await press('Retry upload');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(fixture.queued()).toBeNull();
+    expect(fixture.native.deviceCommand).toHaveBeenCalledTimes(reads);
+    expect(fixture.native.readSharedSleepHistory).toHaveBeenCalledTimes(1);
+    expect(fixture.native.syncRawOriginData).not.toHaveBeenCalled();
+    expect(fixture.native.syncRawSleepData).not.toHaveBeenCalled();
+  } finally {
+    fixture.cleanup();
+  }
+});
 
 function startNearbyConnection() {
   const button = screen.root.findAll(

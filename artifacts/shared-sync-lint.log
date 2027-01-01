@@ -1,0 +1,6 @@
+
+D:\Projects\FitnessBand\TestAndroidApp\App.tsx
+  1921:13  warning  Inline style: { paddingTop: "page === 'Home' ? 10 : 24" }  react-native/no-inline-styles
+
+✖ 1 problem (0 errors, 1 warning)
+

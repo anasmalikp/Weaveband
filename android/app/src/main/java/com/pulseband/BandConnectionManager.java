@@ -53,6 +53,7 @@ final class BandConnectionManager {
   private final BandFeatures features;
   private final BandPreferences preferences;
   private final WellnessOutbox wellnessOutbox;
+  private final RawUploadQueue rawUploads;
   private final java.util.concurrent.ExecutorService healthStorage =
       java.util.concurrent.Executors.newSingleThreadExecutor();
   private PwdData authenticatedData;
@@ -527,6 +528,7 @@ final class BandConnectionManager {
     userStartedWorkout = workoutActive;
     armWorkoutExpiry();
     wellnessOutbox = new WellnessOutbox(context, preferences);
+    rawUploads = new RawUploadQueue(context, preferences);
     IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
     filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
     BroadcastReceiver bluetooth = new BroadcastReceiver() {
@@ -1699,12 +1701,25 @@ final class BandConnectionManager {
         () -> {
           try {
             wellnessOutbox.discard(owner, device);
+            rawUploads.discard(owner, device);
             promise.resolve(null);
           } catch (Exception e) {
             promise.reject("WELLNESS_STORAGE", e.getMessage());
           }
         });
   }
+
+  private void rawStorage(Promise promise, java.util.concurrent.Callable<Object> operation) {
+    healthStorage.execute(() -> {
+      try { promise.resolve(operation.call()); }
+      catch (Exception failure) { promise.reject("RAW_UPLOAD_STORAGE", failure.getMessage()); }
+    });
+  }
+  public void enqueueRawUpload(String owner, String json, Promise promise) { rawStorage(promise, () -> rawUploads.enqueue(owner, json)); }
+  public void peekRawUpload(String owner, Promise promise) { rawStorage(promise, () -> rawUploads.peek(owner)); }
+  public void pendingRawUploads(String owner, Promise promise) { rawStorage(promise, () -> rawUploads.pending(owner)); }
+  public void acknowledgeRawUpload(String owner, double id, Promise promise) { rawStorage(promise, () -> { rawUploads.acknowledge(owner, id); return null; }); }
+  public void getCapturedRawAt(String owner, String device, Promise promise) { rawStorage(promise, () -> rawUploads.capturedAt(owner, device)); }
 
   public void getStepValidationTests(String mac, Promise promise) {
     healthStorage.execute(
@@ -2209,11 +2224,23 @@ final class BandConnectionManager {
   }
 
   private void readSleepWindow(int selectedDay, Promise promise) {
+    readSleepWindow(selectedDay, sleepHistoryDays, false, promise);
+  }
+
+  public void readSharedSleepHistory(double days, Promise promise) {
+    if (!Double.isFinite(days) || days < 1 || days > 7 || days != Math.floor(days)) {
+      promise.reject("INPUT", "Use a valid sleep history window."); return;
+    }
+    readSleepWindow(-1, (int) days, true, promise);
+  }
+
+  private void readSleepWindow(int selectedDay, int requestedDays, boolean shared, Promise promise) {
     handler.post(
         () -> {
           if (!begin(promise, true, 30000)) return;
-          final int token = generation, request = operation, days = sleepHistoryDays;
+          final int token = generation, request = operation, days = Math.max(1, Math.min(sleepHistoryDays, requestedDays));
           final LinkedHashMap<String, WritableMap> records = new LinkedHashMap<>();
+          final LinkedHashMap<String, WritableMap> rawSessions = new LinkedHashMap<>();
           final boolean[] truncated = {false};
           final int[] lastProgress = {-1};
           try {
@@ -2281,6 +2308,10 @@ final class BandConnectionManager {
                             }
                           }
                           records.put(id, record);
+                          if (shared) {
+                            WritableMap session = sharedSleepSession(data, address);
+                            if (session != null) rawSessions.put(session.getString("sessionId"), session);
+                          }
                         });
                   }
 
@@ -2313,7 +2344,14 @@ final class BandConnectionManager {
                           result.putArray("records", list);
                           result.putInt("days", days);
                           result.putBoolean("truncated", truncated[0]);
-                          finish(result);
+                          if (shared) {
+                            WritableMap snapshot = Arguments.createMap();
+                            WritableArray sessions = Arguments.createArray();
+                            for (WritableMap session : rawSessions.values()) sessions.pushMap(session);
+                            snapshot.putMap("sleep", result);
+                            snapshot.putArray("sleepSessions", sessions);
+                            finish(snapshot);
+                          } else finish(result);
                         });
                   }
                 },
@@ -2322,6 +2360,37 @@ final class BandConnectionManager {
             fail("SLEEP", "Could not read sleep history: " + e.getMessage());
           }
         });
+  }
+
+  private static WritableMap sharedSleepSession(SleepData data, String device) {
+    WritableMap anchored = Arguments.createMap();
+    RecordedTime.sleep(anchored, data.getDate(), sleepClock(data.getSleepDown()), sleepClock(data.getSleepUp()));
+    if (!anchored.hasKey("startAtUtc") || !anchored.hasKey("endAtUtc")) return null;
+    String start = anchored.getString("startAtUtc"), end = anchored.getString("endAtUtc");
+    try {
+      java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+      format.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+      format.setLenient(false);
+      long startMs = format.parse(start).getTime(), endMs = format.parse(end).getTime();
+      if (endMs <= startMs) return null;
+      boolean precision = data instanceof SleepPrecisionData;
+      int minutes = precision ? ((SleepPrecisionData) data).getOnePointDuration() : 5;
+      WritableArray intervals = Arguments.createArray();
+      for (SleepHistoryData.Segment point : SleepHistoryData.segments(startMs, endMs, data.getSleepLine(), precision, Math.max(1, minutes) * 60)) {
+        WritableMap interval = Arguments.createMap();
+        interval.putString("startTime", RecordedTime.iso(point.start));
+        interval.putString("endTime", RecordedTime.iso(point.end));
+        interval.putString("stage", point.stage);
+        intervals.pushMap(interval);
+      }
+      WritableMap session = Arguments.createMap();
+      if (intervals.size() == 0) return null;
+      session.putString("sessionId", device + "_" + start + "_" + end);
+      session.putString("sessionStartTime", start);
+      session.putString("sessionEndTime", end);
+      session.putArray("intervals", intervals);
+      return session;
+    } catch (Exception invalid) { return null; }
   }
 
   private final Runnable measurementLimit = () -> stopHeartInternal(null);

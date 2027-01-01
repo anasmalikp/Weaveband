@@ -89,6 +89,31 @@ test('shows connection progress separately from sync and exposes retry for a fai
 });
 const ring = () =>
   screen.root.findAllByProps({ testID: 'band-status-ring' })[0];
+
+test('completed band transfer shows upload independently and Retry upload invokes only its handler', async () => {
+  const retryUpload = jest.fn();
+  await act(async () => {
+    screen.update(
+      <BandStatusCard
+        {...props}
+        sync={{ phase: 'success', message: 'Band synced', progress: 100 }}
+        upload={{ state: 'offline', pending: 1, message: 'Upload pending' }}
+        retryUpload={retryUpload}
+      />,
+    );
+  });
+  expect(ring().props.progress).toBe(0.8);
+  expect(
+    screen.root.findAllByProps({ testID: 'band-sync-spinner' }),
+  ).toHaveLength(0);
+  await press('Band status');
+  expect(text()).toContain('Band sync · ');
+  expect(text()).toContain('Complete');
+  expect(text()).toContain('Upload pending');
+  await press('Retry upload');
+  expect(retryUpload).toHaveBeenCalledTimes(1);
+  expect(props.refresh).not.toHaveBeenCalled();
+});
 beforeEach(async () => {
   jest.clearAllMocks();
   (useFluidMotion as jest.Mock).mockReturnValue(false);

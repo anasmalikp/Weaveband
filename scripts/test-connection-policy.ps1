@@ -4,6 +4,10 @@ $taskJdk=Get-ChildItem -LiteralPath "$projectRoot/.tooling/jdk" -Directory | Sel
 if(!$taskJdk) { throw 'The local JDK is required.' }
 $output=Join-Path $projectRoot '.tooling/connection-policy-test'
 New-Item -ItemType Directory -Force $output | Out-Null
+& "$($taskJdk.FullName)/bin/javac.exe" -d $output "$projectRoot/android/app/src/main/java/com/pulseband/SleepHistoryData.java" "$projectRoot/android/app/src/test/java/com/pulseband/SleepHistoryDataTest.java"
+if($LASTEXITCODE -ne 0) { throw 'Shared sleep decoder compilation failed.' }
+& "$($taskJdk.FullName)/bin/java.exe" -ea -cp $output com.pulseband.SleepHistoryDataTest
+if($LASTEXITCODE -ne 0) { throw 'Shared sleep decoder tests failed.' }
 & "$($taskJdk.FullName)/bin/javac.exe" -d $output "$projectRoot/android/app/src/main/java/com/pulseband/BandSyncLease.java" "$projectRoot/android/app/src/test/java/com/pulseband/BandSyncLeaseTest.java"
 if($LASTEXITCODE -ne 0) { throw 'Sync lease compilation failed.' }
 & "$($taskJdk.FullName)/bin/java.exe" -ea -cp $output com.pulseband.BandSyncLeaseTest

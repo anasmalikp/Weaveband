@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import type { Palette } from './theme';
 import type { SyncStatus } from './healthSync';
+import type { UploadStatus } from './wellnessSync';
 import ProgressRing from './ProgressRing';
 import { FluidNumber, useFluidMotion } from './FluidMotion';
 
@@ -50,6 +51,8 @@ export default function BandStatusCard({
   connecting = false,
   connectionError,
   retry,
+  upload,
+  retryUpload,
   left = 16,
   top = 10,
 }: {
@@ -70,6 +73,8 @@ export default function BandStatusCard({
   connecting?: boolean;
   connectionError?: string;
   retry?: () => void;
+  upload?: UploadStatus;
+  retryUpload?: () => void;
   left?: number;
   top?: number;
 }) {
@@ -353,6 +358,51 @@ export default function BandStatusCard({
                   (connected && battery?.powerMode === 1 ? ' · Charging' : ''),
               )}
               {metric('Last sync', updated ?? '—')}
+              {upload && (
+                <View style={s.syncDetail}>
+                  <Text style={[s.caption, { color: colors.caption }]}>
+                    Band sync ·{' '}
+                    {syncing
+                      ? 'Transferring'
+                      : sync.phase === 'success'
+                      ? 'Complete'
+                      : connected
+                      ? 'Ready'
+                      : 'Offline'}
+                  </Text>
+                  <Text
+                    testID="band-upload-status"
+                    accessibilityLiveRegion="polite"
+                    style={[s.caption, { color: colors.caption }]}
+                  >
+                    Upload · {upload.message}
+                    {upload.pending ? ` · ${upload.pending} pending` : ''}
+                  </Text>
+                  {retryUpload &&
+                    (upload.state === 'offline' ||
+                      upload.state === 'error' ||
+                      (upload.pending > 0 && upload.state === 'idle')) && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Retry upload"
+                        onPress={retryUpload}
+                        style={[
+                          s.actionButton,
+                          { backgroundColor: colors.secondary },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            s.actionText,
+                            { color: colors.secondaryText },
+                          ]}
+                        >
+                          Retry upload
+                        </Text>
+                      </Pressable>
+                    )}
+                </View>
+              )}
               {syncing && (
                 <View style={s.syncDetail}>
                   <Text style={[s.detailValue, { color: colors.accent }]}>

@@ -413,6 +413,9 @@ final class BandFeatures {
       case "rawOriginData":
         rawOriginData(options, r);
         break;
+      case "sharedOriginHistory":
+        rawOriginData(options, r, true);
+        break;
       case "enableContinuousTracking":
         enableContinuousTracking(r);
         break;
@@ -948,9 +951,14 @@ final class BandFeatures {
 
   /** Reads raw 5-minute origin blocks (HR, HRV, SpO2, steps, calories, skin temp) over N days. */
   private void rawOriginData(ReadableMap options, BandConnectionManager.FeatureRequest r) {
+    rawOriginData(options, r, false);
+  }
+
+  private void rawOriginData(ReadableMap options, BandConnectionManager.FeatureRequest r, boolean shared) {
     int requestedDays = options != null && options.hasKey("days") ? (int) options.getDouble("days") : historyDays;
     int clampedDays = Math.max(1, Math.min(historyDays, requestedDays));
     Map<String, WritableMap> blocksByTs = new LinkedHashMap<>();
+    List<WritableMap> daily = new ArrayList<>();
     BiConsumer<String, Object[]> cb =
         (name, args) ->
             r.post(
@@ -965,12 +973,17 @@ final class BandFeatures {
                   }
                   if (name.equals("onOringinFiveMinuteDataChange")) {
                     mergeRawOriginBlock(blocksByTs, (OriginData) args[0]);
+                    if (shared) addDailyRecord(daily, (OriginData) args[0], false);
                   } else if (name.equals("onOriginFiveMinuteListDataChange")) {
-                    for (Object item : (List<?>) args[0]) mergeRawOriginBlock(blocksByTs, (OriginData) item);
+                    for (Object item : (List<?>) args[0]) {
+                      mergeRawOriginBlock(blocksByTs, (OriginData) item);
+                      if (shared) addDailyRecord(daily, (OriginData) item, false);
+                    }
                   } else if (name.equals("onOriginHRVOriginListDataChange")) {
                     for (Object item : (List<?>) args[0]) {
                       HRVOriginData d = (HRVOriginData) item;
                       if (d != null && d.getHrvValue() > 0 && d.getHrvValue() < 255) {
+                        if (shared) add(daily, "hrv", d.getmTime(), numbers("hrv", d.getHrvValue()));
                         WritableMap block = rawBlockForTime(blocksByTs, d.getmTime());
                         if (block != null) block.putDouble("hrvMs", d.getHrvValue());
                       }
@@ -979,9 +992,21 @@ final class BandFeatures {
                     for (Object item : (List<?>) args[0]) {
                       Spo2hOriginData d = (Spo2hOriginData) item;
                       if (d != null && d.getOxygenValue() > 0 && d.getOxygenValue() <= 100) {
+                        if (shared) add(daily, "oxygen", d.getmTime(), numbers("oxygen", d.getOxygenValue()));
                         WritableMap block = rawBlockForTime(blocksByTs, d.getmTime());
                         if (block != null) block.putDouble("spo2Percent", d.getOxygenValue());
                       }
+                    }
+                  } else if (name.equals("onTemptureDataListDataChange") && shared) {
+                    for (Object item : (List<?>) args[0]) {
+                      TemptureData d = (TemptureData) item;
+                      WritableMap values = Arguments.createMap();
+                      positive(values, "temperature", d.getTempture(), 60);
+                      positive(values, "surfaceTemperature", d.getBaseTempture(), 60);
+                      if (!values.toHashMap().isEmpty()) add(daily, "temperature", d.getmTime(), values);
+                      WritableMap block = rawBlockForTime(blocksByTs, d.getmTime());
+                      if (block != null && d.getTempture() > 0 && d.getTempture() < 60)
+                        block.putDouble("skinTempCelsius", d.getTempture());
                     }
                   } else if (name.equals("onReadOriginComplete")) {
                     WritableArray out = Arguments.createArray();
@@ -995,7 +1020,13 @@ final class BandFeatures {
                     WritableMap event = Arguments.createMap();
                     event.putArray("blocks", emitted);
                     emit.accept("rawOriginData", event);
-                    r.resolve(out);
+                    if (shared) {
+                      WritableMap snapshot = Arguments.createMap();
+                      snapshot.putArray("daily", array(daily));
+                      snapshot.putArray("originBlocks", out);
+                      snapshot.putInt("days", clampedDays);
+                      r.resolve(snapshot);
+                    } else r.resolve(out);
                   }
                 });
     int version = support.getOriginProtocolVersion();
